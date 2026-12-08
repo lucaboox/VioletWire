@@ -39,6 +39,23 @@ const BEHIND_LIVE_SECONDS: f64 = 9.0;
 /// The same against the latency to the broadcaster.
 const BEHIND_BROADCAST_SECONDS: f64 = 12.0;
 
+/// The native player's picture: a texture on the window's own Direct3D
+/// device. Only Windows has that player, so elsewhere there is never one.
+#[cfg(windows)]
+type GpuFrame = gpui::WindowsSurface;
+#[cfg(not(windows))]
+type GpuFrame = std::convert::Infallible;
+
+#[cfg(windows)]
+fn gpu_picture(frame: &Option<GpuFrame>) -> Option<AnyElement> {
+    let frame = frame.clone()?;
+    Some(gpui::surface(frame).size_full().object_fit(ObjectFit::Contain).into_any_element())
+}
+#[cfg(not(windows))]
+fn gpu_picture(_frame: &Option<GpuFrame>) -> Option<AnyElement> {
+    None
+}
+
 pub struct Player {
     focus: Option<gpui::FocusHandle>,
     controls_hovered: bool,
@@ -70,7 +87,7 @@ pub struct Player {
     last_stats_refresh: std::time::Instant,
     login: String,
     gpu: Option<GpuPlayback>,
-    gpu_frame: Option<gpui::WindowsSurface>,
+    gpu_frame: Option<GpuFrame>,
     pipeline: Option<Pipeline>,
     frame: Option<Arc<RenderImage>>,
     failure: Option<SharedString>,
@@ -203,7 +220,12 @@ impl Player {
     pub fn new(login: &str, preferences: &Preferences) -> Self {
         let mut player = Self::blank(login);
         let probe = std::env::args().any(|arg| arg == "--video-probe-seconds");
-        if !std::env::args().any(|arg| arg == "--cpu-video") {
+        // Linux has only the FFmpeg player so far, and it plays Twitch only.
+        if !cfg!(windows) && crate::kick::slug(login).is_some() {
+            player.failure = Some("Kick streams cannot be played on Linux yet.".into());
+            return player;
+        }
+        if cfg!(windows) && !std::env::args().any(|arg| arg == "--cpu-video") {
             match GpuPlayback::new(
                 login,
                 &preferences.player_quality,
@@ -264,6 +286,10 @@ impl Player {
         });
     }
 
+    #[cfg(not(windows))]
+    fn poll_gpu(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    #[cfg(windows)]
     fn poll_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_polled = std::time::Instant::now();
         let Some(gpu) = &mut self.gpu else {
@@ -1319,13 +1345,7 @@ impl Render for Player {
                 .absolute()
                 .size_full(),
             )
-            .when_some(self.gpu_frame.clone(), |view, frame| {
-                view.child(
-                    gpui::surface(frame)
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-            })
+            .when_some(gpu_picture(&self.gpu_frame), |view, picture| view.child(picture))
             .when_some(self.frame.clone(), |view, frame| {
                 view.child(
                     img(ImageSource::Render(frame))

@@ -1,10 +1,10 @@
 //! One warm, anonymous resolver per app. Signed URLs stay on private pipes.
 //! A bounded queue, cancellation, timeouts and a Job keep switches and exit tidy.
 use super::{job::Job, tools};
+use crate::platform::Background as _;
 use anyhow::{Context as _, Result, bail};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     collections::HashMap,
     sync::{
@@ -337,7 +337,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
+            .background()
             .spawn()
             .context("Could not start the stream resolver.")?;
         if let Err(error) = job.assign(&child) {

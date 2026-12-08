@@ -19,6 +19,50 @@ cargo clippy --all-targets
 
 The first build compiles GPUI and takes a few minutes. Later builds take seconds.
 
+## Linux (Arch, CachyOS)
+
+The `linux-port` branch builds and runs on Linux. It is a first milestone, not
+yet the Windows app's equal.
+
+```bash
+# Arch and its derivatives: builds this checkout into a package and installs it
+cd rust/packaging/arch
+makepkg -si
+
+# Or run it from the source tree (any distribution)
+cd rust
+cargo run --release
+```
+
+Building needs `cargo`, `clang`, `cmake` and `pkgconf`; running needs
+`streamlink`, `ffmpeg` and a Vulkan driver. The PKGBUILD lists the rest.
+
+What is there: the whole interface, Twitch sign-in (kept in KWallet or GNOME
+Keyring through the Secret Service), followed channels, Home and Browse,
+Twitch and Kick chat, emotes, multistream, pop-out windows, settings, and
+Twitch video with sound. So far only start-up, Twitch playback and chat have
+been run, under WSLg's X server with software Vulkan; a real Wayland desktop
+with a GPU has not been tried.
+
+What differs from Windows, for now:
+
+- Video goes through the FFmpeg player (`playback/pipeline.rs`): Streamlink
+  fetches the stream and FFmpeg decodes it into frames that GPUI draws. It
+  plays Twitch at up to 1080p at the stream's best quality. There is no
+  quality menu, video statistics, volume normaliser or low-latency mode yet,
+  and Twitch's ads are not filtered. The Windows player (Media Foundation and
+  Direct3D) has no Linux counterpart yet.
+- Kick streams do not play yet, and neither Kick sign-in nor the twitch.tv
+  "ad-free playback" link exists: both use a WebView2 window on Windows.
+- The desktop draws the title bar. The package manager updates the app; the
+  in-app updater is for the Windows installer.
+- Preferences are in `~/.config/violetwire`, the image cache in
+  `~/.cache/violetwire`.
+
+Windows-only code sits behind `#[cfg(windows)]`, with the Linux stand-ins in
+`platform.rs`, `kick_web_linux.rs`, `playback_link_linux.rs` and
+`playback/gpu_linux.rs`.
+
 ## What works
 
 - A frameless dark window with VioletWire's palette and its own caption

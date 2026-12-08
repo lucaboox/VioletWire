@@ -1,13 +1,11 @@
 //! Electron's mention sounds (`mention-sound.ts`): a few short oscillator
 //! voices with exponential envelopes, synthesized rather than bundled. Here
-//! they are rendered to a 16-bit WAV in memory and played with `PlaySoundW` on
-//! a worker thread, so the UI never waits on audio.
+//! they are rendered on a worker thread, so the UI never waits on audio, and
+//! played with `PlaySoundW` from a 16-bit WAV in memory on Windows, or
+//! through the default sound device on Linux.
 
 use std::f32::consts::TAU;
 use std::sync::{OnceLock, mpsc};
-
-use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
-use windows::core::PCWSTR;
 
 const RATE: u32 = 44_100;
 
@@ -100,6 +98,7 @@ fn render(id: &str, volume_percent: u8) -> Vec<f32> {
     samples
 }
 
+#[cfg(any(windows, test))]
 fn wav(samples: &[f32]) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data as usize);
@@ -121,6 +120,86 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     out
 }
 
+/// Plays the samples and returns when they have finished.
+#[cfg(windows)]
+fn play(samples: &[f32]) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
+    use windows::core::PCWSTR;
+    let sound = wav(samples);
+    // SAFETY: SND_MEMORY reads `sound`, which outlives the synchronous call.
+    unsafe {
+        let _ = PlaySoundW(PCWSTR(sound.as_ptr().cast()), None, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+    }
+}
+
+/// Plays the samples and returns when they have finished. A missing or busy
+/// sound device means no sound, never an error the user has to see.
+#[cfg(not(windows))]
+fn play(samples: &[f32]) {
+    use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
+    use cpal::{FromSample, SampleFormat, SizedSample};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn open<T: SizedSample + FromSample<f32>>(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        samples: Vec<f32>,
+        done: Arc<AtomicBool>,
+    ) -> Option<cpal::Stream> {
+        let channels = usize::from(config.channels).max(1);
+        // The device's rate is rarely the 44.1 kHz the sound is rendered at.
+        let step = f64::from(RATE) / f64::from(config.sample_rate);
+        let mut position = 0f64;
+        device
+            .build_output_stream::<T, _, _>(
+                config,
+                move |output: &mut [T], _| {
+                    for frame in output.chunks_mut(channels) {
+                        let index = position as usize;
+                        let sample = match (samples.get(index), samples.get(index + 1)) {
+                            (Some(a), Some(b)) => a + (b - a) * (position.fract() as f32),
+                            (Some(a), None) => *a,
+                            _ => {
+                                done.store(true, Ordering::Release);
+                                0.
+                            }
+                        };
+                        position += step;
+                        frame.fill(T::from_sample(sample));
+                    }
+                },
+                |_| {},
+                None,
+            )
+            .ok()
+    }
+
+    let Some(device) = cpal::default_host().default_output_device() else { return };
+    let Ok(supported) = device.default_output_config() else { return };
+    let done = Arc::new(AtomicBool::new(false));
+    let config = supported.config();
+    let (owned, flag) = (samples.to_vec(), done.clone());
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => open::<f32>(&device, config, owned, flag),
+        SampleFormat::I16 => open::<i16>(&device, config, owned, flag),
+        SampleFormat::I32 => open::<i32>(&device, config, owned, flag),
+        SampleFormat::U16 => open::<u16>(&device, config, owned, flag),
+        _ => None,
+    };
+    let Some(stream) = stream else { return };
+    if stream.play().is_err() {
+        return;
+    }
+    // The longest sound is under a second; never wait on a stalled device.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Let the device play out what it has already been given.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+}
+
 /// Plays a mention sound. A sound already playing is not interrupted, and
 /// requests that arrive meanwhile are dropped rather than queued.
 pub fn play_mention(id: &str, volume_percent: u8) {
@@ -134,16 +213,7 @@ pub fn play_mention(id: &str, volume_percent: u8) {
             .name("mention-sound".into())
             .spawn(move || {
                 while let Ok((id, volume)) = receive.recv() {
-                    let sound = wav(&render(&id, volume));
-                    // SAFETY: SND_MEMORY reads `sound`, which outlives the
-                    // synchronous call.
-                    unsafe {
-                        let _ = PlaySoundW(
-                            PCWSTR(sound.as_ptr().cast()),
-                            None,
-                            SND_MEMORY | SND_SYNC | SND_NODEFAULT,
-                        );
-                    }
+                    play(&render(&id, volume));
                 }
             })
             .ok();

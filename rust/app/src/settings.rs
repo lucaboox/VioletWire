@@ -165,6 +165,12 @@ impl Settings {
     /// Electron's update card: this version, and a newer one when released.
     fn update_card(&self, cx: &Context<Self>) -> impl IntoElement {
         let (description, button): (String, Option<(&'static str, Event)>) = match &self.update {
+            // The releases carry a Windows installer; elsewhere the system's
+            // package manager brings new versions.
+            _ if !cfg!(windows) => (
+                format!("Version {}. Your package manager installs new versions.", crate::updates::current()),
+                None,
+            ),
             UpdateState::Idle => (
                 format!("Version {}. VioletWire checks GitHub releases for updates.", crate::updates::current()),
                 Some(("Check now", Event::CheckForUpdates)),

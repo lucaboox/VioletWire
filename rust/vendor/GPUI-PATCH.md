@@ -71,3 +71,11 @@ with a second window open (popped-out chat or player) the main window went up to
 a second at a time without a frame, so its video and per-frame callbacks
 stalled. The window list is copied before painting, because an immediate paint
 waits on the UI thread, which takes the same lock to open a window.
+
+## xattr (Linux builds only)
+
+`xattr/` is the crates.io **xattr 0.2.3** source (MIT or Apache-2.0), which GPUI
+pulls in through `zed-async-tar`. It reads `libc::ENOATTR`, which current `libc`
+no longer defines on Linux, so a Linux build failed in a crate VioletWire never
+calls. The one change is in `src/sys/mod.rs`: on Linux `ENOATTR` is `ENODATA`,
+the value it always had there.

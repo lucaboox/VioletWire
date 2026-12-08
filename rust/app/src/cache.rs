@@ -32,7 +32,7 @@ impl Kind {
 }
 
 fn root() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("VioletWireRust").join("cache"))
+    crate::platform::cache_dir()
 }
 
 /// FNV-1a: stable across runs and builds, unlike `DefaultHasher`.

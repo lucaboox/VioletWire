@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VioletWire
+GenericName=Twitch and Kick viewer
+Comment=Watch Twitch and Kick streams with chat
+Exec=violetwire
+Icon=violetwire
+Terminal=false
+Categories=AudioVideo;Video;Player;Network;
+Keywords=twitch;kick;stream;chat;
+StartupNotify=true
+StartupWMClass=violetwire

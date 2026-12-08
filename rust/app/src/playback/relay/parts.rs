@@ -728,34 +728,20 @@ fn capture(source: &[u8], cuts: &[ts::Piece]) {
     let _ = std::fs::write(directory.join("cut.ts"), bytes);
 }
 fn program_date(milliseconds: f64) -> Option<String> {
-    use windows::Win32::{
-        Foundation::{FILETIME, SYSTEMTIME},
-        System::Time::FileTimeToSystemTime,
-    };
     if !milliseconds.is_finite() || !(0.0..4_102_444_800_000.).contains(&milliseconds) {
         return None;
     }
-    let ticks = (milliseconds.round() as u64)
-        .checked_mul(10_000)?
-        .checked_add(116_444_736_000_000_000)?;
-    let file = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut time = SYSTEMTIME::default();
-    // SAFETY: both pointers refer to correctly initialized stack values.
-    unsafe {
-        FileTimeToSystemTime(&file, &mut time).ok()?;
-    }
+    let milliseconds = milliseconds.round() as u64;
+    let time = crate::platform::utc(milliseconds)?;
     Some(format!(
         "#EXT-X-PROGRAM-DATE-TIME:{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time.wYear,
-        time.wMonth,
-        time.wDay,
-        time.wHour,
-        time.wMinute,
-        time.wSecond,
-        time.wMilliseconds
+        time.year,
+        time.month,
+        time.day,
+        time.hour,
+        time.minute,
+        time.second,
+        milliseconds % 1000
     ))
 }
 

@@ -4,6 +4,8 @@ members = ["app"]
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
+# One-line Linux build fix; see vendor/GPUI-PATCH.md.
+xattr = { path = "vendor/xattr" }
 
 [workspace.package]
 edition = "2024"

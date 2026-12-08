@@ -193,14 +193,7 @@ fn start() -> Result<Arc<Relay>> {
 
 /// 128 random bits from the OS, hex encoded.
 fn secret() -> Result<String> {
-    use windows::Win32::Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-    };
-    let mut bytes = [0u8; 16];
-    // SAFETY: fills a stack buffer of the stated length.
-    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
-        .ok()
-        .context("Could not create the relay secret.")?;
+    let bytes = crate::platform::random_bytes::<16>().context("Could not create the relay secret.")?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 

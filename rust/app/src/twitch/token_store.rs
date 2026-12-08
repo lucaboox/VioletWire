@@ -1,5 +1,7 @@
-//! The Twitch token lives in Windows Credential Manager, encrypted for the
-//! signed-in Windows user. It is never written to a file, a log, or argv.
+//! The Twitch token lives in the system's credential store: Windows
+//! Credential Manager, encrypted for the signed-in Windows user, or on Linux
+//! the desktop's Secret Service (KWallet, GNOME Keyring). It is never written
+//! to a file, a log, or argv.
 //!
 //! Each sign-in is an epoch. Signing out starts a new one, so a refresh that
 //! was already in flight cannot save its token back after the user left.
@@ -14,11 +16,16 @@ use super::auth::Token;
 const SERVICE: &str = "VioletWire";
 const ACCOUNT: &str = "twitch-oauth";
 
+#[cfg(windows)]
+const UNAVAILABLE: &str = "Windows Credential Manager is unavailable.";
+#[cfg(not(windows))]
+const UNAVAILABLE: &str = "The system keyring is unavailable. KWallet or GNOME Keyring must be running to save a sign-in.";
+
 static LOCK: Mutex<()> = Mutex::new(());
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn entry() -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, ACCOUNT).context("Windows Credential Manager is unavailable.")
+    keyring::Entry::new(SERVICE, ACCOUNT).context(UNAVAILABLE)
 }
 
 pub fn epoch() -> u64 {

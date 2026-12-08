@@ -2998,7 +2998,7 @@ impl Chat {
                                                 .items_center()
                                                 .justify_center()
                                                 .text_size(px(24.))
-                                                .font_family("Segoe UI Emoji")
+                                                .font_family(theme::EMOJI_FONT)
                                                 .child(name.clone())
                                         })
                                         .when(starred, |v| {
@@ -3070,7 +3070,7 @@ impl Chat {
                         },
                         RailMark::Glyph(glyph) => div()
                             .text_size(px(18.))
-                            .font_family("Segoe UI Emoji")
+                            .font_family(theme::EMOJI_FONT)
                             .child(*glyph)
                             .into_any_element(),
                         RailMark::Letter(letter) => div()

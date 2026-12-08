@@ -1,0 +1,79 @@
+# VioletWire for Arch Linux and its derivatives (CachyOS, EndeavourOS, Manjaro).
+#
+# Builds the checkout this file is in, so nothing is downloaded but the Rust
+# crates:
+#
+#   cd rust/packaging/arch
+#   makepkg -si
+#
+pkgname=violetwire
+pkgver=0.3.4alpha.25
+pkgrel=1
+pkgdesc="A Twitch and Kick viewer"
+arch=('x86_64')
+url="https://github.com/lucaboox/VioletWire"
+license=('GPL-3.0-or-later')
+depends=(
+  'streamlink'        # finds the stream
+  'ffmpeg'            # decodes it
+  'vulkan-icd-loader' # the interface is drawn with Vulkan
+  'wayland'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'alsa-lib'          # sound, through PipeWire's or PulseAudio's ALSA device
+  'openssl'
+  'fontconfig'
+  'freetype2'
+  'dbus'              # the keyring that holds the Twitch sign-in
+  'hicolor-icon-theme'
+)
+makedepends=('cargo' 'clang' 'cmake' 'pkgconf')
+optdepends=(
+  'vulkan-radeon: Vulkan driver for AMD graphics'
+  'vulkan-intel: Vulkan driver for Intel graphics'
+  'nvidia-utils: Vulkan driver for NVIDIA graphics'
+  'kwallet: keeps the Twitch sign-in on Plasma'
+  'gnome-keyring: keeps the Twitch sign-in on other desktops'
+  'pipewire-alsa: sound through PipeWire'
+  'noto-fonts-emoji: emoji in chat and the emoji picker'
+)
+# CachyOS and some makepkg.conf files turn link-time optimisation on for
+# every package. The C libraries built along with the Rust crates are not
+# made for it and can fail to link.
+options=('!lto' '!debug')
+
+# The folder holding Cargo.toml: this file is in rust/packaging/arch.
+_workspace="$startdir/../.."
+
+pkgver() {
+  # 0.3.4-alpha.25 -> 0.3.4alpha.25 (a package version cannot hold a hyphen)
+  sed -n 's/^version = "\(.*\)"$/\1/p' "$_workspace/app/Cargo.toml" | head -n 1 | tr -d '-'
+}
+
+prepare() {
+  cd "$_workspace"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_workspace"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$_workspace"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --frozen --release
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/violetwire" "$pkgdir/usr/bin/violetwire"
+  install -Dm644 "$startdir/violetwire.desktop" "$pkgdir/usr/share/applications/violetwire.desktop"
+  # One large icon; the desktop scales it.
+  install -Dm644 "$_workspace/app/assets/violetwire-icon.png" \
+    "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/violetwire.png"
+  install -Dm644 "$_workspace/../THIRD_PARTY_NOTICES.md" "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+  install -Dm644 "$_workspace/app/assets/fonts/Inter-LICENSE.txt" "$pkgdir/usr/share/licenses/$pkgname/Inter-LICENSE.txt"
+}

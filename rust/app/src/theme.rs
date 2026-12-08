@@ -119,4 +119,9 @@ pub const FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/Inter-ExtraBold.ttf"),
 ];
 /// Caption-button glyphs. Present on Windows 10 and 11.
+#[cfg(windows)]
 pub const ICON_FONT: &str = "Segoe MDL2 Assets";
+/// The system's colour emoji font.
+pub const EMOJI_FONT: &str = if cfg!(windows) { "Segoe UI Emoji" } else { "Noto Color Emoji" };
+/// A fixed-width font for diagnostics.
+pub const MONO_FONT: &str = if cfg!(windows) { "Consolas" } else { "monospace" };

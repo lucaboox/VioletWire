@@ -1,0 +1,190 @@
+//! The few things Windows and Linux do differently that are too small for a
+//! module of their own: where files live, how a helper process is started,
+//! random bytes, and clock conversions.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Where preferences are kept: `%APPDATA%\VioletWireRust`, or
+/// `$XDG_CONFIG_HOME/violetwire` (`~/.config/violetwire`).
+pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("VioletWireRust"))
+    }
+    #[cfg(not(windows))]
+    {
+        xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("violetwire"))
+    }
+}
+
+/// Where downloaded images and emote sets are cached:
+/// `%LOCALAPPDATA%\VioletWireRust\cache`, or `$XDG_CACHE_HOME/violetwire`.
+pub fn cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("VioletWireRust").join("cache"))
+    }
+    #[cfg(not(windows))]
+    {
+        xdg("XDG_CACHE_HOME", ".cache").map(|path| path.join("violetwire"))
+    }
+}
+
+/// An XDG base directory: the variable when it holds an absolute path (the
+/// specification says to ignore anything else), otherwise its default under
+/// the home directory.
+#[cfg(not(windows))]
+fn xdg(variable: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(fallback))
+        })
+}
+
+/// Prepares a helper process (Streamlink, FFmpeg) to run unseen. Windows
+/// would otherwise open a console window for each; Linux needs nothing.
+pub trait Background {
+    fn background(&mut self) -> &mut Self;
+}
+impl Background for Command {
+    fn background(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            self.creation_flags(CREATE_NO_WINDOW);
+        }
+        self
+    }
+}
+
+/// Random bytes from the operating system.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+        // SAFETY: fills a stack buffer of the stated length.
+        unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+            .ok()
+            .map_err(|_| anyhow::anyhow!("The system has no random numbers to give."))?;
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read as _;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut bytes))
+            .map_err(|_| anyhow::anyhow!("The system has no random numbers to give."))?;
+    }
+    Ok(bytes)
+}
+
+/// A moment as calendar fields.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Moment {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// Milliseconds since 1970 as UTC calendar fields.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn utc(milliseconds: u64) -> Option<Moment> {
+    moment(milliseconds, false)
+}
+
+/// Milliseconds since 1970 as calendar fields in the user's time zone.
+pub fn local(milliseconds: u64) -> Option<Moment> {
+    moment(milliseconds, true)
+}
+
+#[cfg(windows)]
+fn moment(milliseconds: u64, local: bool) -> Option<Moment> {
+    use windows::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    let ticks = milliseconds.checked_mul(10_000)?.checked_add(116_444_736_000_000_000)?;
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut time = SYSTEMTIME::default();
+    // SAFETY: every pointer refers to an initialized stack value.
+    unsafe {
+        FileTimeToSystemTime(&file, &mut time).ok()?;
+        if local {
+            let utc = time;
+            SystemTimeToTzSpecificLocalTime(None, &utc, &mut time).ok()?;
+        }
+    }
+    Some(Moment {
+        year: i32::from(time.wYear),
+        month: u32::from(time.wMonth),
+        day: u32::from(time.wDay),
+        hour: u32::from(time.wHour),
+        minute: u32::from(time.wMinute),
+        second: u32::from(time.wSecond),
+    })
+}
+
+#[cfg(not(windows))]
+fn moment(milliseconds: u64, local: bool) -> Option<Moment> {
+    // Up to the end of the year 9999: past that the C library's answers stop
+    // being calendar dates anyone can show.
+    if milliseconds > 253_402_300_799_999 {
+        return None;
+    }
+    let seconds = libc::time_t::try_from(milliseconds / 1000).ok()?;
+    // SAFETY: `tm` is plain data, and both functions only write to the one
+    // passed in (the `_r` forms keep no shared state).
+    let time = unsafe {
+        let mut time: libc::tm = std::mem::zeroed();
+        let filled = if local {
+            libc::localtime_r(&seconds, &mut time)
+        } else {
+            libc::gmtime_r(&seconds, &mut time)
+        };
+        if filled.is_null() {
+            return None;
+        }
+        time
+    };
+    Some(Moment {
+        year: time.tm_year.checked_add(1900)?,
+        month: u32::try_from(time.tm_mon).ok()? + 1,
+        day: u32::try_from(time.tm_mday).ok()?,
+        hour: u32::try_from(time.tm_hour).ok()?,
+        minute: u32::try_from(time.tm_min).ok()?,
+        second: u32::try_from(time.tm_sec).ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_milliseconds_to_utc_fields() {
+        // 2026-12-07T08:09:10Z
+        let moment = utc(1_796_630_950_000).unwrap();
+        assert_eq!(
+            (moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second),
+            (2026, 12, 7, 8, 9, 10)
+        );
+        assert!(local(1_796_630_950_000).is_some());
+    }
+
+    #[test]
+    fn random_bytes_differ() {
+        let (a, b) = (random_bytes::<16>().unwrap(), random_bytes::<16>().unwrap());
+        assert_ne!(a, b);
+    }
+}

@@ -3,11 +3,11 @@
 //! answers one request at a time, so a check is solved once and its cookies
 //! serve the rest, and Python starts only once.
 use super::{job::Job, tools};
+use crate::platform::Background as _;
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
-    os::windows::process::CommandExt as _,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Mutex, PoisonError, mpsc},
     time::Duration,
@@ -41,7 +41,7 @@ impl Helper {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
+            .background()
             .spawn()
             .context("Could not start Streamlink for Kick.")?;
         if let Err(error) = job.assign(&child) {

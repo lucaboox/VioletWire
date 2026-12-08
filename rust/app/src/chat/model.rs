@@ -358,23 +358,8 @@ pub fn mentioned(text: &str, login: &str) -> bool {
 }
 
 pub fn local_time(millis: u64) -> Option<String> {
-    use windows::Win32::{
-        Foundation::{FILETIME, SYSTEMTIME},
-        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
-    };
-    let ticks = millis
-        .checked_mul(10_000)?
-        .checked_add(116_444_736_000_000_000)?;
-    let file = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    unsafe {
-        FileTimeToSystemTime(&file, &mut utc).ok()?;
-        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
-    }
-    Some(format!("{:02}:{:02}", local.wHour, local.wMinute))
+    let time = crate::platform::local(millis)?;
+    Some(format!("{:02}:{:02}", time.hour, time.minute))
 }
 
 /// Electron's emote effects that a still image can show (`emote-effects.ts`).

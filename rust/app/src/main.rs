@@ -9,8 +9,11 @@ mod http;
 mod images;
 mod input;
 mod kick;
+#[cfg_attr(not(windows), path = "kick_web_linux.rs")]
 mod kick_web;
+mod platform;
 mod playback;
+#[cfg_attr(not(windows), path = "playback_link_linux.rs")]
 mod playback_link;
 mod player;
 mod power;
@@ -35,6 +38,7 @@ fn main() {
     // can (Zed does this in its manifest). Without it, a 125 % display gave
     // the app 100 % sizes, so the whole UI drew a size smaller than Electron.
     // SAFETY: a process-wide setting, made before any window exists.
+    #[cfg(windows)]
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -214,15 +218,21 @@ fn main() {
                     Some((_, saved, false)) => WindowBounds::Windowed(saved),
                     None => WindowBounds::Windowed(bounds),
                 }),
-                // VioletWire draws its own dark title bar; GPUI still gives
-                // Windows the real caption areas, so snap layouts keep working.
+                // Windows: VioletWire draws its own dark title bar; GPUI still
+                // gives Windows the real caption areas, so snap layouts keep
+                // working. Linux: the desktop draws its usual title bar
+                // (Plasma and most others do; where one cannot, as on GNOME,
+                // GPUI reports that and VioletWire draws a plain one).
                 titlebar: Some(TitlebarOptions {
                     title: Some("VioletWire".into()),
-                    appears_transparent: true,
+                    appears_transparent: cfg!(windows),
                     traffic_light_position: None,
                 }),
+                window_decorations: cfg!(not(windows)).then_some(gpui::WindowDecorations::Server),
                 window_min_size: Some(size(px(760.), px(480.))),
-                app_id: Some("VioletWire".into()),
+                // On Linux this is also the name of the desktop entry, which
+                // is where the taskbar gets the app's icon.
+                app_id: Some(if cfg!(windows) { "VioletWire" } else { "violetwire" }.into()),
                 ..Default::default()
             };
             if let Some(seconds) = ui_probe {
@@ -253,6 +263,7 @@ fn main() {
                                 )
                             });
                             let _ = cx.update_window(window.into(), |_, window, cx| {
+                                #[cfg(windows)]
                                 window.render_video_probe_frame(cx);
                                 if caption_result.is_none() {
                                     let width = window.viewport_size().width;
@@ -299,7 +310,7 @@ fn main() {
                                     && last_snapshot != Some(phase)
                                     && let Some(directory) = &snapshot_dir
                                 {
-                                    match window.capture_rendered_frame().and_then(
+                                    match capture(window).and_then(
                                         |(width, height, pixels)| {
                                             std::fs::create_dir_all(directory)?;
                                             image::save_buffer(
@@ -387,6 +398,7 @@ fn main() {
                                 .update(cx, |player, window, cx| player.probe_tick(window, cx))
                                 .unwrap_or(false)
                             {
+                                #[cfg(windows)]
                                 let _ = cx.update_window(window.into(), |_, window, cx| {
                                     window.render_video_probe_frame(cx)
                                 });
@@ -452,7 +464,7 @@ fn main() {
                                 std::sync::atomic::Ordering::Release,
                             );
                             if let Some(directory) = &snapshot_dir {
-                                let saved = window.capture_rendered_frame().and_then(
+                                let saved = capture(window).and_then(
                                     |(width, height, pixels)| {
                                         std::fs::create_dir_all(directory)?;
                                         image::save_buffer(
@@ -484,6 +496,20 @@ fn main() {
         && !probe_passed.load(std::sync::atomic::Ordering::Acquire)
     {
         std::process::exit(1);
+    }
+}
+
+/// The window's last rendered frame as RGBA, for the probes' snapshots. Only
+/// the vendored GPUI's Windows renderer can read its target back.
+pub fn capture(window: &gpui::Window) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        window.capture_rendered_frame()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        anyhow::bail!("Window snapshots are only available on Windows.")
     }
 }
 

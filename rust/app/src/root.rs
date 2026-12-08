@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use anyhow::anyhow;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Image, ImageSource, ObjectFit, Render,
-    SharedString, Stateful, Task, Window, WindowControlArea, div, img, prelude::*, px, rgb, rgba,
+    SharedString, Stateful, Task, Window, div, img, prelude::*, px, rgb, rgba,
 };
+#[cfg(windows)]
+use gpui::WindowControlArea;
 
 mod browse;
 mod mini;
@@ -1318,6 +1320,68 @@ impl Root {
 
     // ----- Rendering ----------------------------------------------------
 
+    /// Whether VioletWire draws the title bar: always on Windows, and on
+    /// Linux only where the desktop will not draw one.
+    fn draws_title_bar(window: &Window) -> bool {
+        cfg!(windows) || matches!(window.window_decorations(), gpui::Decorations::Client { .. })
+    }
+
+    /// The title bar for a Linux desktop without its own: drag to move,
+    /// double-click to maximize, and the three window buttons.
+    #[cfg(not(windows))]
+    fn title_bar(&self, _window: &Window) -> impl IntoElement {
+        let control = |id: &'static str, icon: Icon| {
+            div()
+                .id(id)
+                .flex_none()
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |style| {
+                    if id == "close" { style.bg(theme::close_hover()) } else { style.bg(theme::surface_hover()) }
+                })
+                .child(ui::icon(icon, 14.).text_color(theme::text()))
+        };
+        div()
+            .h(px(30.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(theme::title_bar())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("title-drag")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(19.))
+                    .on_mouse_down(gpui::MouseButton::Left, |event, window, cx| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_secondary())
+                            .child("VioletWire"),
+                    ),
+            )
+            .child(control("minimize", Icon::ChevronDown).on_click(|_, window, _| window.minimize_window()))
+            .child(control("maximize", Icon::Theater).on_click(|_, window, _| window.zoom_window()))
+            .child(control("close", Icon::Close).on_click(|_, window, _| window.remove_window()))
+    }
+
+    #[cfg(windows)]
     fn title_bar(&self, window: &Window) -> impl IntoElement {
         let maximize_glyph = if window.is_maximized() {
             "\u{E923}"
@@ -2872,7 +2936,7 @@ impl Root {
                             .justify_center()
                             .rounded_lg()
                             .bg(theme::background())
-                            .font_family("Consolas")
+                            .font_family(theme::MONO_FONT)
                             .text_3xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme::violet_hover())
@@ -2907,6 +2971,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::set_scale(window.scale_factor());
         let _timer = crate::render_stats::start("root");
+        #[cfg(windows)]
         if self.hwnd.is_none()
             && let Ok(handle) = wry::raw_window_handle::HasWindowHandle::window_handle(window)
             && let wry::raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw()
@@ -3073,7 +3138,7 @@ impl Render for Root {
                             .flatten();
                         if let Some(handle) = handle {
                             let _ = handle.update(cx, |_, window, _| {
-                                if let Ok((width, height, pixels)) = window.capture_rendered_frame() {
+                                if let Ok((width, height, pixels)) = crate::capture(window) {
                                     let _ = image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8);
                                 }
                             });
@@ -3321,7 +3386,7 @@ impl Render for Root {
             // descent). GPUI's default is 1.618, which made every text row
             // taller than Electron's and set capitals off centre in buttons.
             .line_height(gpui::relative(theme::LINE_HEIGHT))
-            .when(!fullscreen, |v| v.child(self.title_bar(window)))
+            .when(!fullscreen && Self::draws_title_bar(window), |v| v.child(self.title_bar(window)))
             .child(body)
             .when_some(self.channel_menu.clone(), |root, (login, at)| {
                 let favorite = crate::preferences::get(cx).favorite_channels.contains(&login);
@@ -3856,6 +3921,7 @@ fn remember_window(window: &Window, cx: &mut gpui::App) {
     });
 }
 
+#[cfg(windows)]
 fn caption_button(
     id: &'static str,
     glyph: &'static str,

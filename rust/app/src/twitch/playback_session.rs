@@ -86,6 +86,9 @@ pub fn mark_expired(token: &str) {
     crate::playback::resolver::forget_cached();
 }
 
+// Saving and checking a session happen in the sign-in window, which only
+// Windows has so far.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn save(token: String, login: Option<String>) -> Result<()> {
     if !is_token(&token) {
         bail!("Twitch sent an unexpected session.");
@@ -115,6 +118,7 @@ pub fn unlink() -> Result<()> {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Deserialize)]
 struct Validation {
     login: Option<String>,
@@ -122,6 +126,7 @@ struct Validation {
 
 /// Asks Twitch whose session this is. `Ok(None)` when Twitch could not be
 /// reached: the session can still work for playback.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn validate(token: &str) -> Result<Option<String>> {
     let response = crate::http::agent()
         .get("https://id.twitch.tv/oauth2/validate")

@@ -260,7 +260,7 @@ impl Preferences {
     }
 }
 fn directory() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("VioletWireRust"))
+    crate::platform::config_dir()
 }
 fn read(path: PathBuf) -> Option<Preferences> {
     let file = std::fs::File::open(path).ok()?;

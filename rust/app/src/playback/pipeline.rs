@@ -9,7 +9,6 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -23,17 +22,17 @@ use super::job::Job;
 use super::shared::{Shared, VideoFrame, lock};
 use super::tools;
 use crate::format::is_login;
+use crate::platform::Background as _;
 
 /// Streams keep their own resolution up to this; larger ones are scaled down.
 const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const AUDIO_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Pipeline {
     shared: Arc<Shared>,
     // Declaration order is drop order: stop the sound, then kill the processes.
-    _sound: cpal::Stream,
+    _sound: super::audio::Sound,
     _job: Job,
     _children: Children,
 }
@@ -62,7 +61,7 @@ impl Pipeline {
             bail!("That is not a Twitch channel name.");
         }
         let tools = tools::find()?;
-        let output = Output::default_device()?;
+        let output = Output::default_device();
         let shared = Arc::new(Shared::new(output.sample_rate(), output.channels()));
 
         // FFmpeg connects here to deliver audio. Loopback only.
@@ -82,7 +81,7 @@ impl Pipeline {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
+            .background()
             .spawn()
             .context("Could not start Streamlink.")?;
         let transport = streamlink.stdout.take();
@@ -103,7 +102,7 @@ impl Pipeline {
             )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
+            .background()
             .spawn()
             .context("Could not start FFmpeg.")?;
         let frames = ffmpeg.stdout.take().context("FFmpeg has no output.")?;

@@ -92,6 +92,11 @@ fn asset_url(url: &str) -> bool {
 /// The newest release with a Rust build, if it is newer than this one.
 /// Pre-releases count while this build is one, as electron-updater does.
 pub fn check() -> Result<Option<Update>> {
+    // A release's installer is for Windows. On Linux the package manager
+    // updates VioletWire, so there is never anything to offer here.
+    if !cfg!(windows) {
+        return Ok(None);
+    }
     let agent = agent();
     let releases = get_json(&agent, &format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=50"), 2 * 1024 * 1024)?;
     let prerelease_ok = current().contains('-');
@@ -162,6 +167,9 @@ pub fn download(update: &Update) -> Result<PathBuf> {
 
 /// Starts the checked installer (quietly, relaunching VioletWire after).
 pub fn install(installer: &std::path::Path) -> Result<()> {
+    if !cfg!(windows) {
+        bail!("Updates come from the package manager on Linux.");
+    }
     std::process::Command::new(installer)
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH"])
         .spawn()
