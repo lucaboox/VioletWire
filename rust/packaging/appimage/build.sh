@@ -4,8 +4,9 @@
 #   rust/target/appimage/violetwire-linux.json
 #
 # Needs what building VioletWire needs (see the PKGBUILD's makedepends and
-# the README), plus curl and sha256sum. Streamlink and FFmpeg are not
-# packed in: the AppImage uses the ones installed on the system.
+# the README), plus curl and sha256sum. Streamlink's own AppImage, which
+# carries its Python and an FFmpeg, is unpacked into this one, so nothing
+# has to be installed first.
 #
 # The file has no version in its name, so an AppImage that updates itself
 # in place, and a launcher that points at it, keep one name.
@@ -24,6 +25,10 @@ appimagetool_url=https://github.com/AppImage/appimagetool/releases/download/1.9.
 appimagetool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+# Streamlink with FFmpeg, as the Streamlink project publishes it.
+streamlink_version=8.6.3-1
+streamlink_url=https://github.com/streamlink/streamlink-appimage/releases/download/$streamlink_version/streamlink+ffmpeg-$streamlink_version-cp315-cp315-manylinux_2_28_x86_64.AppImage
+streamlink_sha256=840cfdcc1f87323ef110b8a47fa551e605a3ffc857e1fa9bc01db1dbabeffe16
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$rust/app/Cargo.toml" | head -n 1)
 if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
@@ -84,6 +89,42 @@ here=$(dirname "$(readlink -f "$0")")
 exec "$here/usr/bin/violetwire" "$@"
 APPRUN
 chmod 755 "$appdir/AppRun"
+
+# Streamlink's AppImage unpacks itself (into squashfs-root, where it is
+# run). VioletWire runs its Python directly, as `python -m streamlink_cli`
+# and with scripts of its own, so `python` here sets up what Streamlink's
+# AppRun would: where its packages and its certificates are.
+fetch "$streamlink_url" "$tools/streamlink.AppImage" "$streamlink_sha256"
+chmod 755 "$tools/streamlink.AppImage"
+rm -rf "$tools/squashfs-root"
+(cd "$tools" && ./streamlink.AppImage --appimage-extract >/dev/null)
+packed=$appdir/usr/lib/streamlink
+mv "$tools/squashfs-root" "$packed"
+rm -f "$packed/AppRun" "$packed/.DirIcon" "$packed"/*.desktop "$packed"/*.svg
+[[ -x $packed/usr/bin/python && -x $packed/usr/bin/ffmpeg ]] || {
+  echo "Streamlink's AppImage is not laid out as expected." >&2
+  exit 1
+}
+cat >"$packed/python" <<'PYTHON'
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+python=$(readlink -f "$here/usr/bin/python")
+PYTHONPATH=$(dirname "$python")/../lib/$(basename "$python")/site-packages
+SSL_CERT_FILE=${SSL_CERT_FILE:-$PYTHONPATH/certifi/cacert.pem}
+export PYTHONPATH SSL_CERT_FILE
+exec "$python" "$@"
+PYTHON
+chmod 755 "$packed/python"
+# A check that the packed Streamlink starts and has its Kick plugin.
+"$packed/python" -c 'import streamlink, streamlink.plugins.kick; print("packed Streamlink", streamlink.__version__)'
+"$packed/usr/bin/ffmpeg" -hide_banner -version | head -n 1
+cat >"$appdir/usr/share/licenses/violetwire/PACKED-PROGRAMS.txt" <<NOTICE
+usr/lib/streamlink is the Streamlink project's "streamlink+ffmpeg" AppImage
+$streamlink_version, unpacked: Streamlink (BSD 2-Clause), Python and the
+packages it uses, each with its licence in its .dist-info folder, and FFmpeg
+(GPL version 3 or later), built from https://github.com/streamlink/FFmpeg-Builds.
+Source: https://github.com/streamlink/streamlink-appimage
+NOTICE
 
 fetch "$appimagetool_url" "$tools/appimagetool" "$appimagetool_sha256"
 fetch "$runtime_url" "$tools/runtime-x86_64" "$runtime_sha256"

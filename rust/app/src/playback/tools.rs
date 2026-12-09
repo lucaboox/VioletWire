@@ -111,7 +111,9 @@ mod bundled {
 
 #[cfg(not(windows))]
 mod system {
-    //! Linux: Streamlink and FFmpeg come from the distribution's packages.
+    //! Linux: Streamlink and FFmpeg come from the distribution's packages,
+    //! or from inside the AppImage, which carries Streamlink's own build of
+    //! both (`packaging/appimage/build.sh`).
 
     use std::env;
     use std::io::{BufRead as _, BufReader, Read as _};
@@ -125,7 +127,10 @@ mod system {
         let ffmpeg = env::var_os("VIOLETWIRE_FFMPEG_PATH")
             .map(PathBuf::from)
             .into_iter()
+            // The system's FFmpeg first: it is the one built for this
+            // machine's video drivers, so it can decode on the GPU.
             .chain(search_path("ffmpeg"))
+            .chain(packed("usr/bin/ffmpeg"))
             .find(|path| path.is_file());
         let Some(ffmpeg) = ffmpeg else {
             bail!("FFmpeg was not found. Install the ffmpeg package, or set VIOLETWIRE_FFMPEG_PATH.");
@@ -137,11 +142,15 @@ mod system {
     /// A distribution package names the system Python; a pipx or virtualenv
     /// install names its own, which is the only one that can import it.
     pub fn streamlink_python() -> Result<PathBuf> {
-        let launcher = env::var_os("VIOLETWIRE_STREAMLINK_PATH")
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(search_path("streamlink"))
-            .find(|path| path.is_file());
+        let chosen = env::var_os("VIOLETWIRE_STREAMLINK_PATH").map(PathBuf::from).filter(|path| path.is_file());
+        // The AppImage's Streamlink before the system's: a distribution's
+        // can be years old, without the Kick plugin.
+        if chosen.is_none()
+            && let Some(python) = packed("python")
+        {
+            return Ok(python);
+        }
+        let launcher = chosen.or_else(|| search_path("streamlink"));
         let Some(launcher) = launcher else {
             bail!("Streamlink was not found. Install the streamlink package, or set VIOLETWIRE_STREAMLINK_PATH.");
         };
@@ -149,6 +158,15 @@ mod system {
             Some(python) => Ok(python),
             None => bail!("Streamlink's launcher does not name its Python interpreter."),
         }
+    }
+
+    /// A file of the Streamlink packed into the AppImage, which sits in
+    /// `usr/lib/streamlink` beside this program's `usr/bin`. `python` there
+    /// starts its Python with Streamlink importable.
+    fn packed(file: &str) -> Option<PathBuf> {
+        let program = env::current_exe().ok()?;
+        let path = program.parent()?.parent()?.join("lib").join("streamlink").join(file);
+        path.is_file().then_some(path)
     }
 
     fn interpreter(launcher: &Path) -> Option<PathBuf> {

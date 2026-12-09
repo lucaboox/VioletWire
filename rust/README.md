@@ -24,8 +24,11 @@ The first build compiles GPUI and takes a few minutes. Later builds take seconds
 VioletWire builds and runs on Linux. It is not yet the Windows app's equal.
 
 A release carries `VioletWire-x86_64.AppImage`: download it, make it
-executable (`chmod +x`) and run it. It needs `streamlink` and `ffmpeg` from
-the distribution, a Vulkan driver, and glibc 2.35 or newer. On its first run
+executable (`chmod +x`) and run it. It needs a Vulkan driver and glibc 2.35
+or newer, and nothing else installed: Streamlink (with its Python) and an
+FFmpeg are packed in, from the Streamlink project's own AppImage. An `ffmpeg`
+installed on the system is used in preference, since it is the one built for
+that machine's video drivers and can decode on the GPU. On its first run
 it adds itself to the application menu with its icon (a desktop entry and an
 icon under `~/.local/share`), and it updates itself from Settings: the new
 AppImage is checked against the release's SHA-256 and put in place of the
