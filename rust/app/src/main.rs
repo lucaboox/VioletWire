@@ -154,6 +154,8 @@ fn main() {
             .iter()
             .any(|argument| argument == "--ui-probe-home");
     let probe_result = probe_passed.clone();
+    #[cfg(not(windows))]
+    std::thread::spawn(platform::register_appimage);
 
     Application::new()
         .with_assets(ui::Assets)

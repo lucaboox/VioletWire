@@ -1,8 +1,9 @@
 name: Release VioletWire (Rust)
 
 # Runs only for `rust-v<version>` tags, so Electron's `v*` releases are
-# untouched. The release carries the Rust installer and violetwire-rust.json,
-# which is what the Rust app's update check looks for.
+# untouched. The release carries the Windows installer with
+# violetwire-rust.json and the Linux AppImage with violetwire-linux.json;
+# those manifests are what the app's update check looks for on each system.
 on:
   push:
     tags:
@@ -60,8 +61,16 @@ jobs:
             rust/target/release/installer/VioletWire-Rust-Setup-*.exe
             rust/target/release/installer/violetwire-rust.json
 
+  build-linux:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linux-appimage.yml
+
+  # A release is published once, with everything in it. If only the Linux
+  # build failed, Windows still gets its release, without an AppImage.
   publish:
-    needs: build-windows
+    needs: [build-windows, build-linux]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -74,6 +83,13 @@ jobs:
           name: violetwire-rust-windows-release
           path: release
 
+      - name: Download the Linux AppImage
+        if: ${{ needs.build-linux.result == 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: violetwire-linux-appimage
+          path: release
+
       - name: Publish immutable GitHub pre-release
         shell: pwsh
         run: |
@@ -81,7 +97,15 @@ jobs:
             throw "Release $env:GITHUB_REF_NAME already exists. Publish a newer version."
           }
           $manifest = Get-Content release/violetwire-rust.json -Raw | ConvertFrom-Json
-          gh release create $env:GITHUB_REF_NAME "release/$($manifest.file)" release/violetwire-rust.json `
+          $files = @("release/$($manifest.file)", "release/violetwire-rust.json")
+          if (Test-Path release/violetwire-linux.json) {
+            $linux = Get-Content release/violetwire-linux.json -Raw | ConvertFrom-Json
+            if ($linux.version -ne $manifest.version) {
+              throw "The AppImage is version $($linux.version), the installer $($manifest.version)."
+            }
+            $files += "release/$($linux.file)", "release/violetwire-linux.json"
+          }
+          gh release create $env:GITHUB_REF_NAME @files `
             --repo $env:GITHUB_REPOSITORY `
             --title "VioletWire (Rust) $($manifest.version)" `
             --prerelease `

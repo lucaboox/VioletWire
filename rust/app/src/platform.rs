@@ -47,6 +47,80 @@ fn xdg(variable: &str, fallback: &str) -> Option<PathBuf> {
         })
 }
 
+/// Gives an AppImage what a package would install: an entry in the
+/// application menu and the icon, both under the user's own data folder. The
+/// desktop finds a window's icon through the entry named after its app ID,
+/// so without this the taskbar shows a blank one. The entry points at
+/// wherever the AppImage is now, and is rewritten if the file moves.
+#[cfg(not(windows))]
+pub fn register_appimage() {
+    let (Some(image), Some(data)) = (crate::updates::appimage(), xdg("XDG_DATA_HOME", ".local/share")) else {
+        return;
+    };
+    let Some(entry) = desktop_entry(&image) else { return };
+    let write = |path: PathBuf, bytes: &[u8]| {
+        if std::fs::read(&path).is_ok_and(|current| current == bytes) {
+            return;
+        }
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(path, bytes);
+    };
+    write(
+        data.join("icons/hicolor/256x256/apps/violetwire.png"),
+        include_bytes!("../assets/violetwire-256.png"),
+    );
+    write(data.join("applications/violetwire.desktop"), entry.as_bytes());
+}
+
+/// The menu entry for an AppImage at `image`. `None` when the path cannot
+/// be written in one: a desktop entry is UTF-8 text on single lines.
+#[cfg(not(windows))]
+fn desktop_entry(image: &std::path::Path) -> Option<String> {
+    let path = image.to_str().filter(|path| !path.chars().any(char::is_control))?;
+    // Exec is quoted, with the characters a quoted argument must escape and
+    // the percent sign that would otherwise start a field code; string
+    // values then escape their backslashes once more.
+    let mut exec = String::from("\"");
+    for character in path.chars() {
+        match character {
+            '"' | '`' | '$' | '\\' => exec.extend(['\\', character]),
+            '%' => exec.push_str("%%"),
+            _ => exec.push(character),
+        }
+    }
+    exec.push('"');
+    let escaped = |text: &str| text.replace('\\', "\\\\");
+    let lines = [
+        "[Desktop Entry]".to_owned(),
+        "Type=Application".to_owned(),
+        "Name=VioletWire".to_owned(),
+        "GenericName=Twitch and Kick viewer".to_owned(),
+        "Comment=Watch Twitch and Kick streams with chat".to_owned(),
+        format!("TryExec={}", escaped(path)),
+        format!("Exec={}", escaped(&exec)),
+        "Icon=violetwire".to_owned(),
+        "Terminal=false".to_owned(),
+        "Categories=AudioVideo;Video;Player;Network;".to_owned(),
+        "Keywords=twitch;kick;stream;chat;".to_owned(),
+        "StartupNotify=true".to_owned(),
+        "StartupWMClass=violetwire".to_owned(),
+    ];
+    Some(lines.join("\n") + "\n")
+}
+
+#[cfg(all(test, not(windows)))]
+mod appimage_tests {
+    #[test]
+    fn desktop_entry_quotes_the_appimage_path() {
+        let entry = super::desktop_entry(std::path::Path::new("/home/a b/Apps/Violet$Wire 100%.AppImage")).unwrap();
+        assert!(entry.contains("\nTryExec=/home/a b/Apps/Violet$Wire 100%.AppImage\n"));
+        assert!(entry.contains("\nExec=\"/home/a b/Apps/Violet\\\\$Wire 100%%.AppImage\"\n"));
+        assert!(super::desktop_entry(std::path::Path::new("/tmp/a\nExec=evil")).is_none());
+    }
+}
+
 /// Prepares a helper process (Streamlink, FFmpeg) to run unseen. Windows
 /// would otherwise open a console window for each; Linux needs nothing.
 pub trait Background {

@@ -4,6 +4,11 @@
 //! installer and its SHA-256; Electron-only releases are passed over. The
 //! installer is downloaded, checked against that hash, and started; the app
 //! then quits so it can be replaced.
+//!
+//! On Linux the same holds for an AppImage: `violetwire-linux.json` names
+//! the release's AppImage, which is downloaded, checked, and put in place of
+//! the one that is running. A copy installed by a package manager is left to
+//! the package manager.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -14,11 +19,32 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const REPOSITORY: &str = "lucaboox/VioletWire";
-pub const MANIFEST: &str = "violetwire-rust.json";
+pub const MANIFEST: &str = if cfg!(windows) { "violetwire-rust.json" } else { "violetwire-linux.json" };
+/// What the manifest's file must be: the installer, or the AppImage.
+const EXTENSION: &str = if cfg!(windows) { ".exe" } else { ".AppImage" };
 const MAX_INSTALLER: u64 = 400 * 1024 * 1024;
 
 pub fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// The AppImage this process was started from, if it was. The AppImage
+/// runtime sets `APPIMAGE` to the file and `APPDIR` to where it is mounted;
+/// both are inherited by anything an AppImage starts, so this program must
+/// also be inside that mount, or the file belongs to some other app.
+pub fn appimage() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let mount = PathBuf::from(std::env::var_os("APPDIR")?);
+    let program = std::env::current_exe().ok()?;
+    (image.is_absolute() && image.is_file() && mount.is_absolute() && program.starts_with(&mount)).then_some(image)
+}
+
+/// Whether this copy can update itself: the Windows install, or an AppImage.
+pub fn supported() -> bool {
+    cfg!(windows) || appimage().is_some()
 }
 
 #[derive(Clone, Debug)]
@@ -92,9 +118,9 @@ fn asset_url(url: &str) -> bool {
 /// The newest release with a Rust build, if it is newer than this one.
 /// Pre-releases count while this build is one, as electron-updater does.
 pub fn check() -> Result<Option<Update>> {
-    // A release's installer is for Windows. On Linux the package manager
-    // updates VioletWire, so there is never anything to offer here.
-    if !cfg!(windows) {
+    // A copy installed by a package manager is updated by it, so there is
+    // never anything to offer there.
+    if !supported() {
         return Ok(None);
     }
     let agent = agent();
@@ -118,7 +144,7 @@ pub fn check() -> Result<Option<Update>> {
         let version = manifest["version"].as_str().unwrap_or_default().to_owned();
         let file = manifest["file"].as_str().unwrap_or_default().to_owned();
         let sha256 = manifest["sha256"].as_str().unwrap_or_default().to_ascii_lowercase();
-        let file_ok = file.ends_with(".exe")
+        let file_ok = file.ends_with(EXTENSION)
             && !file.contains(['/', '\\', ':'])
             && file.bytes().all(|b| b.is_ascii_graphic());
         if parse(&version).is_none() || !file_ok || sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -166,14 +192,43 @@ pub fn download(update: &Update) -> Result<PathBuf> {
 }
 
 /// Starts the checked installer (quietly, relaunching VioletWire after).
+#[cfg(windows)]
 pub fn install(installer: &std::path::Path) -> Result<()> {
-    if !cfg!(windows) {
-        bail!("Updates come from the package manager on Linux.");
-    }
     std::process::Command::new(installer)
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH"])
         .spawn()
         .context("Could not start the installer.")?;
+    Ok(())
+}
+
+/// Puts the checked AppImage in place of the running one and starts it.
+#[cfg(not(windows))]
+pub fn install(downloaded: &std::path::Path) -> Result<()> {
+    let Some(image) = appimage() else {
+        bail!("Updates come from the package manager on Linux.");
+    };
+    replace(downloaded, &image)?;
+    let _ = std::fs::remove_file(downloaded);
+    std::process::Command::new(&image).spawn().context("The update is in place, but VioletWire could not be restarted.")?;
+    Ok(())
+}
+
+/// Swaps `image` for `downloaded` in one step. The new file is written
+/// beside the old one first, since a rename only replaces a file within one
+/// filesystem; the running copy keeps the old file open until it quits.
+#[cfg(not(windows))]
+fn replace(downloaded: &std::path::Path, image: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut name = image.file_name().context("The AppImage has no file name.")?.to_owned();
+    name.push(".update");
+    let staged = image.with_file_name(name);
+    let written = std::fs::copy(downloaded, &staged)
+        .and_then(|_| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)))
+        .and_then(|()| std::fs::rename(&staged, image));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staged);
+        bail!("Could not replace {}: {error}. Its folder has to be writable.", image.display());
+    }
     Ok(())
 }
 
@@ -194,6 +249,24 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         let error = download(&update("0".repeat(64))).expect_err("a wrong hash is refused");
         assert!(error.to_string().contains("checksum"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn replaces_an_appimage_with_a_runnable_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = std::env::temp_dir().join(format!("violetwire-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (image, downloaded) = (directory.join("VioletWire-x86_64.AppImage"), directory.join("download"));
+        std::fs::write(&image, b"old").unwrap();
+        std::fs::write(&downloaded, b"new").unwrap();
+        replace(&downloaded, &image).unwrap();
+        assert_eq!(std::fs::read(&image).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&image).unwrap().permissions().mode() & 0o777, 0o755);
+        assert!(!directory.join("VioletWire-x86_64.AppImage.update").exists());
+        // A folder that is gone is an error, not a panic or a half-written file.
+        assert!(replace(&downloaded, &directory.join("missing").join("x.AppImage")).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

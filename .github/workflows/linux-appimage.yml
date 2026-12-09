@@ -1,0 +1,53 @@
+name: Linux AppImage
+
+# Builds the Linux AppImage. A release calls this (release-rust.yml); run by
+# hand, it leaves the AppImage as a build artifact for testing, without a
+# release.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  build:
+    # The oldest runner, so the AppImage needs no newer glibc than 2.35.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        # actions/checkout v7, pinned so a moved tag cannot change CI code.
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Use stable Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang cmake pkg-config \
+            libasound2-dev libdbus-1-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev libzstd-dev
+
+      - name: Test
+        working-directory: rust
+        run: cargo test -p violetwire --locked
+
+      - name: Build AppImage
+        run: bash rust/packaging/appimage/build.sh
+
+      - name: Upload AppImage
+        # actions/upload-artifact v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: violetwire-linux-appimage
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            rust/target/appimage/VioletWire-x86_64.AppImage
+            rust/target/appimage/violetwire-linux.json

@@ -19,10 +19,21 @@ cargo clippy --all-targets
 
 The first build compiles GPUI and takes a few minutes. Later builds take seconds.
 
-## Linux (Arch, CachyOS)
+## Linux
 
-The `linux-port` branch builds and runs on Linux. It is a first milestone, not
-yet the Windows app's equal.
+VioletWire builds and runs on Linux. It is not yet the Windows app's equal.
+
+A release carries `VioletWire-x86_64.AppImage`: download it, make it
+executable (`chmod +x`) and run it. It needs `streamlink` and `ffmpeg` from
+the distribution, a Vulkan driver, and glibc 2.35 or newer. On its first run
+it adds itself to the application menu with its icon (a desktop entry and an
+icon under `~/.local/share`), and it updates itself from Settings: the new
+AppImage is checked against the release's SHA-256 and put in place of the
+old file, which therefore has to be in a folder you can write to.
+`rust/packaging/appimage/build.sh` builds it; the "Linux AppImage" workflow
+builds one for testing without a release.
+
+To build from source instead:
 
 ```bash
 # Arch and its derivatives: builds this checkout into a package and installs it
@@ -59,8 +70,8 @@ What differs from Windows, for now:
   installed to pass Kick's browser check.
 - Neither Kick sign-in nor the twitch.tv "ad-free playback" link exists yet:
   both use a WebView2 window on Windows.
-- The desktop draws the title bar. The package manager updates the app; the
-  in-app updater is for the Windows installer.
+- The desktop draws the title bar. An AppImage updates itself; a copy from a
+  package manager is updated by it.
 - Preferences are in `~/.config/violetwire`, the image cache in
   `~/.cache/violetwire`.
 
