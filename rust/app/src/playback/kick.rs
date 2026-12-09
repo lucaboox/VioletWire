@@ -117,6 +117,8 @@ fn query(request: Value) -> Result<Value> {
         None => Ok(value["data"].take()),
         Some("offline") => bail!("This Kick channel is offline."),
         Some("PluginError") => bail!("Kick refused the lookup. Try again later."),
+        // Streamlink gained its Kick plugin in 2025; older packages lack it.
+        Some("NoPluginError") => bail!("This Streamlink is too old to play Kick. Update Streamlink."),
         Some(_) => bail!("Could not reach Kick."),
     }
 }

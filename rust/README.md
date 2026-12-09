@@ -40,20 +40,25 @@ Building needs `cargo`, `clang`, `cmake` and `pkgconf`; running needs
 What is there: the whole interface, Twitch sign-in (kept in KWallet or GNOME
 Keyring through the Secret Service), followed channels, Home and Browse,
 Twitch and Kick chat, emotes, multistream, pop-out windows, settings, and
-Twitch video with sound. So far only start-up, Twitch playback and chat have
-been run, under WSLg's X server with software Vulkan; a real Wayland desktop
-with a GPU has not been tried.
+Twitch and Kick video with the quality menu, video statistics, the volume
+normaliser, low latency and Twitch's ads filtered out. So far start-up, chat,
+Twitch and Kick playback and a quality change have been run, under WSLg's X
+server with software Vulkan and no sound device; a real Wayland desktop with
+a GPU and sound has not been tried, and neither have ad breaks or pausing.
 
 What differs from Windows, for now:
 
-- Video goes through the FFmpeg player (`playback/pipeline.rs`): Streamlink
-  fetches the stream and FFmpeg decodes it into frames that GPUI draws. It
-  plays Twitch at up to 1080p at the stream's best quality. There is no
-  quality menu, video statistics, volume normaliser or low-latency mode yet,
-  and Twitch's ads are not filtered. The Windows player (Media Foundation and
-  Direct3D) has no Linux counterpart yet.
-- Kick streams do not play yet, and neither Kick sign-in nor the twitch.tv
-  "ad-free playback" link exists: both use a WebView2 window on Windows.
+- Video is decoded by FFmpeg instead of Media Foundation
+  (`playback/gpu_linux.rs`). VioletWire resolves the stream and reads it
+  through the same loopback relay as on Windows, downloads the segments
+  itself and pipes them into FFmpeg, which decodes on the GPU when it can
+  (`-hwaccel auto`) and returns frames that GPUI draws. The picture is scaled
+  down to 1080p when the stream is larger, and "audio only" is not offered.
+- Kick needs a Streamlink recent enough to have its Kick plugin (Arch's is;
+  Ubuntu 24.04's 6.6 is not). Streamlink may need Chromium or Chrome
+  installed to pass Kick's browser check.
+- Neither Kick sign-in nor the twitch.tv "ad-free playback" link exists yet:
+  both use a WebView2 window on Windows.
 - The desktop draws the title bar. The package manager updates the app; the
   in-app updater is for the Windows installer.
 - Preferences are in `~/.config/violetwire`, the image cache in

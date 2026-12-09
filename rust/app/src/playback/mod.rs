@@ -1,15 +1,18 @@
-//! Live playback. Windows plays through `gpu.rs` (Media Foundation fed by
-//! the loopback relay), with `pipeline.rs` (Streamlink into FFmpeg) as its
-//! fallback. Linux has only the FFmpeg pipeline so far, so the relay and the
-//! container parsers that serve the native player are built there but unused.
+//! Live playback. Both systems resolve a stream and read it through the
+//! loopback relay, which removes ads and starts near the live edge. Windows
+//! (`gpu.rs`) hands the relay to Media Foundation; Linux (`gpu_linux.rs`)
+//! fetches the relayed segments itself and decodes them with FFmpeg.
+//! `pipeline.rs` (Streamlink into FFmpeg) is the fallback on both. The
+//! container parsers serve Media Foundation's inputs, so on Linux parts of
+//! them are built but unused.
 
 mod audio;
 #[cfg(windows)]
 mod byte_stream;
 #[cfg(windows)]
 mod compressor;
+mod dynamics;
 #[cfg_attr(not(windows), path = "gpu_linux.rs")]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub mod gpu;
 mod job;
 pub mod kick;

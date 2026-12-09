@@ -38,7 +38,7 @@ pub struct Pipeline {
 }
 
 /// Kills direct children if setup fails before they are inside the job.
-struct Children(Vec<Child>);
+pub(super) struct Children(pub(super) Vec<Child>);
 
 impl Drop for Children {
     fn drop(&mut self) {
@@ -200,7 +200,7 @@ impl Drop for Pipeline {
     }
 }
 
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<()> {
+pub(super) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<()> {
     thread::Builder::new()
         .name(name.to_string())
         .spawn(work)
@@ -208,7 +208,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<()> {
         .context("Could not start a playback thread.")
 }
 
-fn ffmpeg_arguments(audio_url: &str, sample_rate: u32, channels: usize) -> Vec<String> {
+pub(super) fn ffmpeg_arguments(audio_url: &str, sample_rate: u32, channels: usize) -> Vec<String> {
     // FFmpeg's filter parser removes the quotes; they keep the commas inside
     // min() from splitting the filter chain.
     let video_filter = format!(
@@ -261,7 +261,7 @@ fn ffmpeg_arguments(audio_url: &str, sample_rate: u32, channels: usize) -> Vec<S
     .collect()
 }
 
-fn read_video(shared: &Shared, mut frames: ChildStdout) {
+pub(super) fn read_video(shared: &Shared, mut frames: ChildStdout) {
     // The frame size comes from FFmpeg's log, which it prints before the
     // first frame.
     let (width, height) = loop {
@@ -295,7 +295,7 @@ fn read_video(shared: &Shared, mut frames: ChildStdout) {
     shared.end_video();
 }
 
-fn read_audio(shared: &Shared, listener: &TcpListener) {
+pub(super) fn read_audio(shared: &Shared, listener: &TcpListener) {
     let Ok(()) = listener.set_nonblocking(true) else {
         return;
     };
@@ -339,7 +339,7 @@ fn read_audio(shared: &Shared, listener: &TcpListener) {
     }
 }
 
-fn read_ffmpeg_log(shared: &Shared, errors: ChildStderr) {
+pub(super) fn read_ffmpeg_log(shared: &Shared, errors: ChildStderr) {
     let mut in_output = false;
     for line in BufReader::new(errors).lines() {
         let Ok(line) = line else { break };
@@ -393,7 +393,7 @@ fn parse_fps(line: &str) -> Option<f64> {
 }
 
 /// Stream URLs carry signed tokens; never show or keep them.
-fn redact(line: &str) -> String {
+pub(super) fn redact(line: &str) -> String {
     let text: String = line
         .split_whitespace()
         .map(|word| if word.contains("://") { "[link]" } else { word })

@@ -37,6 +37,7 @@ optdepends=(
   'gnome-keyring: keeps the Twitch sign-in on other desktops'
   'pipewire-alsa: sound through PipeWire'
   'noto-fonts-emoji: emoji in chat and the emoji picker'
+  'chromium: lets Streamlink pass the browser check Kick sometimes asks for'
 )
 # CachyOS and some makepkg.conf files turn link-time optimisation on for
 # every package. The C libraries built along with the Rust crates are not

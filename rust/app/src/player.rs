@@ -1,7 +1,7 @@
 //! The video view and its control bar.
 //!
-//! GPU playback (Windows Media Engine) draws a new frame only when the decoder
-//! has one. The bar mirrors the Electron player: play/pause, mute, volume, the
+//! The native player (Windows Media Engine, or FFmpeg fed by the relay on
+//! Linux) draws a new frame only when the decoder has one. The bar mirrors the Electron player: play/pause, mute, volume, the
 //! volume normaliser, the live indicator, video stats with the latency read-out,
 //! stream quality, chat layout, theater and fullscreen.
 
@@ -39,12 +39,12 @@ const BEHIND_LIVE_SECONDS: f64 = 9.0;
 /// The same against the latency to the broadcaster.
 const BEHIND_BROADCAST_SECONDS: f64 = 12.0;
 
-/// The native player's picture: a texture on the window's own Direct3D
-/// device. Only Windows has that player, so elsewhere there is never one.
+/// The native player's picture: on Windows a texture on the window's own
+/// Direct3D device, on Linux a decoded frame GPUI uploads.
 #[cfg(windows)]
 type GpuFrame = gpui::WindowsSurface;
 #[cfg(not(windows))]
-type GpuFrame = std::convert::Infallible;
+type GpuFrame = Arc<RenderImage>;
 
 #[cfg(windows)]
 fn gpu_picture(frame: &Option<GpuFrame>) -> Option<AnyElement> {
@@ -52,8 +52,14 @@ fn gpu_picture(frame: &Option<GpuFrame>) -> Option<AnyElement> {
     Some(gpui::surface(frame).size_full().object_fit(ObjectFit::Contain).into_any_element())
 }
 #[cfg(not(windows))]
-fn gpu_picture(_frame: &Option<GpuFrame>) -> Option<AnyElement> {
-    None
+fn gpu_picture(frame: &Option<GpuFrame>) -> Option<AnyElement> {
+    let frame = frame.clone()?;
+    Some(
+        img(ImageSource::Render(frame))
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+    )
 }
 
 pub struct Player {
@@ -220,12 +226,7 @@ impl Player {
     pub fn new(login: &str, preferences: &Preferences) -> Self {
         let mut player = Self::blank(login);
         let probe = std::env::args().any(|arg| arg == "--video-probe-seconds");
-        // Linux has only the FFmpeg player so far, and it plays Twitch only.
-        if !cfg!(windows) && crate::kick::slug(login).is_some() {
-            player.failure = Some("Kick streams cannot be played on Linux yet.".into());
-            return player;
-        }
-        if cfg!(windows) && !std::env::args().any(|arg| arg == "--cpu-video") {
+        if !std::env::args().any(|arg| arg == "--cpu-video") {
             match GpuPlayback::new(
                 login,
                 &preferences.player_quality,
@@ -287,7 +288,35 @@ impl Player {
     }
 
     #[cfg(not(windows))]
-    fn poll_gpu(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn poll_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_polled = std::time::Instant::now();
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        let switching = gpu.switching();
+        let result = gpu.poll();
+        if gpu.switching() != switching {
+            cx.notify();
+        }
+        match result {
+            Ok(Some(frame)) => {
+                // Each frame is its own atlas texture; free the one replaced.
+                if let Some(previous) = self.gpu_frame.replace(frame) {
+                    let _ = window.drop_image(previous);
+                }
+                cx.notify();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Video stopped: {error}.");
+                self.gpu = None;
+                self.failure = Some(error.to_string().into());
+                self.update_awake();
+                cx.notify();
+            }
+        }
+        self.schedule_gpu_poll(window, cx);
+    }
 
     #[cfg(windows)]
     fn poll_gpu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -882,6 +911,7 @@ impl Player {
                         "compressed-samples" => "Progressive TS (experimental)",
                         "compressed-fmp4" => "Progressive fMP4 (experimental)",
                         "hls-parts" => "Short HLS segments (experimental)",
+                        "ffmpeg" => "HLS segments, piped to FFmpeg",
                         _ => "Windows HLS",
                     })
                     .into(),
@@ -921,7 +951,11 @@ impl Player {
                     .to_string(),
             ),
             ("Audio compression", normaliser),
-            ("Video", "Windows Media Engine (GPU)".into()),
+            (
+                "Video",
+                if cfg!(windows) { "Windows Media Engine (GPU)" } else { "FFmpeg (GPU decoding when available)" }
+                    .into(),
+            ),
         ]
     }
 
@@ -1027,6 +1061,8 @@ impl Player {
             .qualities()
             .iter()
             .filter(|name| *name != "best" && *name != "worst")
+            // The Linux player needs a picture to pace playback.
+            .filter(|name| cfg!(windows) || *name != "audio_only")
             .cloned()
             .collect();
         sort_qualities(&mut names);
@@ -1121,6 +1157,10 @@ impl Player {
     /// Stops playback and frees the frame on screen from the GPU atlas.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
         self.gpu = None;
+        #[cfg(not(windows))]
+        if let Some(frame) = self.gpu_frame.take() {
+            cx.drop_image(frame, Some(window));
+        }
         self.gpu_frame = None;
         self.pipeline = None;
         self.awake = None;

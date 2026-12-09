@@ -256,6 +256,77 @@ impl Relayed {
     }
 }
 
+/// One listed media segment, for a player that fetches segments itself.
+#[cfg_attr(windows, allow(dead_code))]
+pub struct Listed {
+    /// The local media sequence number: it never changes for a segment.
+    pub sequence: u64,
+    pub discontinuity: bool,
+    pub uri: String,
+    pub duration: f64,
+    /// PROGRAM-DATE-TIME in ms, when Twitch gave one.
+    pub date: Option<f64>,
+    /// The fragmented-MP4 initialisation segment this one needs.
+    pub map: Option<String>,
+    pub encrypted: bool,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub struct Listing {
+    pub segments: Vec<Listed>,
+    pub ended: bool,
+}
+
+/// Reads a session's playlist without holding the session open.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Clone)]
+pub struct Reader {
+    id: u64,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+impl Reader {
+    /// Refreshes the session from Twitch and lists its segments: ads already
+    /// removed, starting near the live edge. Nothing while the session has
+    /// no live content, or once it is gone.
+    pub fn listing(&self) -> Option<Listing> {
+        let relay = relay().ok()?;
+        let session = lock(&relay.sessions).get(&self.id).cloned()?;
+        relay.refresh(&session)?;
+        let playlist = lock(&session.playlist);
+        let segments = playlist
+            .segments
+            .iter()
+            .map(|segment| {
+                let tag = |name: &str| {
+                    segment.tags.iter().rev().find_map(|tag| tag.strip_prefix(name))
+                };
+                Listed {
+                    sequence: segment.sequence,
+                    discontinuity: segment.discontinuity,
+                    uri: segment.uri.clone(),
+                    duration: segment.duration,
+                    date: tag("#EXT-X-PROGRAM-DATE-TIME:").and_then(date_ms),
+                    map: tag("#EXT-X-MAP:")
+                        .and_then(|list| attributes(list).remove("URI"))
+                        .map(|uri| absolute(&uri, &session.upstream)),
+                    encrypted: tag("#EXT-X-KEY:").is_some_and(|list| {
+                        attributes(list).get("METHOD").is_some_and(|method| method != "NONE")
+                    }),
+                }
+            })
+            .collect();
+        Some(Listing { segments, ended: playlist.ended })
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+impl Relayed {
+    pub fn reader(&self) -> Reader {
+        Reader { id: self.id }
+    }
+}
+
 impl Drop for Relayed {
     fn drop(&mut self) {
         self.status.cancelled.store(true, Ordering::Release);

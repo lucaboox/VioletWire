@@ -58,7 +58,13 @@ pub struct Shared {
     clock: Mutex<ClockState>,
     pub streamlink_error: Mutex<Option<String>>,
     pub ffmpeg_error: Mutex<Option<String>>,
+    /// Frames decoded but never shown because the clock had passed them.
+    dropped: AtomicU64,
+    /// Runs on the samples about to be played (the volume normaliser).
+    effect: Mutex<Option<Effect>>,
 }
+
+pub type Effect = Box<dyn FnMut(&mut [f32]) + Send>;
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -87,6 +93,8 @@ impl Shared {
             clock: Mutex::default(),
             streamlink_error: Mutex::default(),
             ffmpeg_error: Mutex::default(),
+            dropped: AtomicU64::new(0),
+            effect: Mutex::default(),
         }
     }
 
@@ -147,6 +155,29 @@ impl Shared {
         self.log_closed.load(Ordering::SeqCst)
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn set_effect(&self, effect: Effect) {
+        *lock(&self.effect) = Some(effect);
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Seconds of decoded sound waiting to be played.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn buffered_seconds(&self) -> f64 {
+        self.audio_len.load(Ordering::SeqCst) as f64
+            / (f64::from(self.sample_rate) * self.channels.max(1) as f64)
+    }
+
+    /// Decoded frames waiting for their time.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn video_queued(&self) -> usize {
+        self.video_len.load(Ordering::SeqCst)
+    }
+
     /// Seconds of media played, smoothed between audio callbacks.
     pub fn clock(&self) -> f64 {
         if self.paused.load(Ordering::Acquire) {
@@ -189,6 +220,7 @@ impl Shared {
                     .is_some_and(|frame| frame.index as f64 / fps < clock)
                 {
                     queue.pop_front();
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
             // Video is full but audio ran dry: FFmpeg is blocked writing
@@ -198,6 +230,7 @@ impl Shared {
                 && self.audio_len.load(Ordering::SeqCst) < self.samples_for(0.1)
             {
                 queue.pop_front();
+                self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
         queue.push_back(frame);
@@ -233,6 +266,9 @@ impl Shared {
             .front()
             .is_some_and(|frame| frame.index as f64 / fps <= clock)
         {
+            if due.is_some() {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
             due = queue.pop_front();
         }
         self.video_len.store(queue.len(), Ordering::SeqCst);
@@ -290,14 +326,20 @@ impl Shared {
         }
         let available = queue.len().min(output.len());
         let available = available - available % channels;
-        let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
         for (slot, sample) in output.iter_mut().zip(queue.drain(..available)) {
-            *slot = sample * gain;
+            *slot = sample;
         }
         output[available..].fill(0.0);
         self.audio_len.store(queue.len(), Ordering::SeqCst);
         drop(queue);
         self.audio_space.notify_one();
+        if let Some(effect) = lock(&self.effect).as_mut() {
+            effect(&mut output[..available]);
+        }
+        let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
+        for sample in &mut output[..available] {
+            *sample *= gain;
+        }
 
         let frames = (available / channels) as u64;
         *lock(&self.clock) = ClockState {
