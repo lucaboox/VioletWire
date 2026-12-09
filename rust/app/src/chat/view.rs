@@ -1619,7 +1619,11 @@ impl Chat {
         }
         let room = self.room.clone();
         self.sending = true;
-        let reply = self.replying.as_ref().map(|reply| reply.id.clone());
+        // The box empties as the message leaves, not when Twitch answers:
+        // anything typed in between would otherwise keep the sent text there.
+        let replying = self.replying.take();
+        let reply = replying.as_ref().map(|reply| reply.id.clone());
+        self.input.update(cx, |input, cx| input.clear(cx));
         self.last_send = Some(Instant::now());
         self.notice = None;
         self._send = Some(cx.spawn(async move |this, cx| {
@@ -1631,24 +1635,22 @@ impl Chat {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
-                match result {
-                    Ok(()) => {
-                        if this.input.read(cx).content.as_ref() == text
-                            && this.replying.as_ref().map(|reply| reply.id.as_str())
-                                == reply.as_deref()
-                        {
-                            this.input.update(cx, |input, cx| input.clear(cx));
-                            this.replying = None;
-                        }
-                    }
-                    Err(error) => {
-                        this.notice = Some(crate::http::short_message(&error.to_string()).into())
-                    }
+                if let Err(error) = result {
+                    this.notice = Some(crate::http::short_message(&error.to_string()).into());
+                    this.restore_unsent(&text, replying, cx);
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+    /// Puts a message that failed to send back in the composer, ahead of
+    /// anything typed since.
+    fn restore_unsent(&mut self, text: &str, replying: Option<model::Reply>, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.prepend(text, cx));
+        if self.replying.is_none() {
+            self.replying = replying;
+        }
     }
     /// Kick's composer text: its emotes go as `[emote:ID:NAME]` codes.
     fn kick_content(&self, text: &str) -> String {
@@ -1690,8 +1692,9 @@ impl Chat {
             return;
         }
         let content = self.kick_content(text.trim());
-        let reply = self.replying.clone();
-        let reply_id = reply.as_ref().map(|reply| reply.id.clone());
+        let reply = self.replying.take();
+        let unsent = reply.clone();
+        self.input.update(cx, |input, cx| input.clear(cx));
         let slug = self.channel.clone();
         self.sending = true;
         self.last_send = Some(Instant::now());
@@ -1741,16 +1744,9 @@ impl Chat {
             };
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
-                match result {
-                    Ok(()) => {
-                        if this.input.read(cx).content.as_ref() == text
-                            && this.replying.as_ref().map(|reply| reply.id.as_str()) == reply_id.as_deref()
-                        {
-                            this.input.update(cx, |input, cx| input.clear(cx));
-                            this.replying = None;
-                        }
-                    }
-                    Err(error) => this.notice = Some(crate::http::short_message(&error.to_string()).into()),
+                if let Err(error) = result {
+                    this.notice = Some(crate::http::short_message(&error.to_string()).into());
+                    this.restore_unsent(&text, unsent, cx);
                 }
                 cx.notify();
             });

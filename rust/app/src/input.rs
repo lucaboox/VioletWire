@@ -247,6 +247,18 @@ impl TextInput {
         self.marked_range = None;
         cx.notify();
     }
+    /// Puts `text` back at the start, leaving the caret where it was in
+    /// whatever has been typed since.
+    pub fn prepend(&mut self, text: &str, cx: &mut Context<Self>) {
+        let separator = if self.content.is_empty() { "" } else { " " };
+        let text = inserted_text(&self.content, &(0..0), &format!("{text}{separator}"));
+        self.content = (text.clone() + &self.content).into();
+        self.selected_range = self.selected_range.start + text.len()..self.selected_range.end + text.len();
+        if let Some(marked) = self.marked_range.as_mut() {
+            *marked = marked.start + text.len()..marked.end + text.len();
+        }
+        cx.notify();
+    }
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
         let range = self.selected_range.clone();
         let text = inserted_text(&self.content, &range, text);
