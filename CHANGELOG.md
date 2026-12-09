@@ -4,6 +4,28 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.28] - 2026-12-08
+
+### Additions
+
+- VioletWire now runs on Linux. Each release carries an AppImage
+  (`VioletWire-x86_64.AppImage`): download it, mark it executable and run it.
+  Streamlink and FFmpeg are included, so nothing else needs installing. It
+  plays Twitch and Kick with chat, the quality menu, video statistics, the
+  volume normaliser, low latency and Twitch's ads filtered out, adds itself to
+  the application menu with its icon, and updates itself from Settings.
+
+- Not on Linux yet: signing in to Kick, the twitch.tv link for ad-free
+  playback, the "audio only" quality, and video above 1080p, which is scaled
+  down. This first Linux version has had little testing on real desktops.
+
+### Fixes
+
+- The chat box no longer keeps a message you have already sent. It was
+  cleared only once Twitch or Kick confirmed the message, so anything typed in
+  that moment left the sent text behind. It now clears as you press Enter, and
+  a message that fails to send is put back.
+
 ## [0.3.4-alpha.27] - 2026-11-24
 
 ### Improvements
