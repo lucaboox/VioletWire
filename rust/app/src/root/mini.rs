@@ -26,8 +26,8 @@ enum Drag {
     /// Where in the mini player it was grabbed, where the press began, and
     /// whether it has moved far enough to be a drag rather than a click.
     Move { grab: Point<Pixels>, start: Point<Pixels>, moved: bool },
-    /// Resizing from the top-left handle, the bottom-right corner planted.
-    Resize { start_width: f32, start_x: Pixels, anchor: Point<Pixels> },
+    /// Resizing from a top corner, keeping the opposite corner planted.
+    Resize { start_width: f32, start_x: Pixels, anchor: Point<Pixels>, from_right: bool },
 }
 
 impl Mini {
@@ -84,14 +84,25 @@ impl Root {
                 *moved = true;
                 mini.position = Some(clamp(position - *grab, width, viewport));
             }
-            Some(Drag::Resize { start_width, start_x, anchor }) => {
-                let next = (*start_width + f32::from(*start_x - position.x)).clamp(MIN_WIDTH, MAX_WIDTH);
+            Some(Drag::Resize { start_width, start_x, anchor, from_right }) => {
+                let delta = if *from_right {
+                    f32::from(position.x - *start_x)
+                } else {
+                    f32::from(*start_x - position.x)
+                };
+                let next = (*start_width + delta).clamp(MIN_WIDTH, MAX_WIDTH);
                 let anchor = *anchor;
+                let from_right = *from_right;
                 mini.width = Some(next);
-                mini.position = Some(point(
-                    (anchor.x - px(next)).max(px(MARGIN)),
-                    (anchor.y - px(next * 9. / 16.)).max(px(MARGIN)),
-                ));
+                let origin = if from_right {
+                    point(anchor.x, (anchor.y - px(next * 9. / 16.)).max(px(MARGIN)))
+                } else {
+                    point(
+                        (anchor.x - px(next)).max(px(MARGIN)),
+                        (anchor.y - px(next * 9. / 16.)).max(px(MARGIN)),
+                    )
+                };
+                mini.position = Some(clamp(origin, next, viewport));
             }
             None => return,
         }
@@ -128,6 +139,54 @@ impl Root {
         let overlay_button = |id: &'static str, icon: Icon, tip: &'static str| {
             ui::icon_button(id, icon, tip, false).w(px(28.)).h(px(26.)).rounded(px(6.)).bg(rgba(0x0a0a0cb8))
         };
+        let on_left = f32::from(origin.x) + width * 0.5 < f32::from(viewport.width) * 0.5;
+        let resize_button = div()
+            .absolute()
+            .top(px(6.))
+            .when(on_left, |el| el.right(px(6.)))
+            .when(!on_left, |el| el.left(px(6.)))
+            .occlude()
+            .invisible()
+            .group_hover("mini", |style| style.visible())
+            .child(
+                overlay_button("mini-resize", Icon::Resize, "Drag to resize")
+                    .cursor(if on_left {
+                        gpui::CursorStyle::ResizeUpRightDownLeft
+                    } else {
+                        gpui::CursorStyle::ResizeUpLeftDownRight
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if let Some(mini) = &mut this.mini {
+                                mini.drag = Some(Drag::Resize {
+                                    start_width: width,
+                                    start_x: event.position.x,
+                                    anchor: if on_left {
+                                        origin + point(px(0.), px(height))
+                                    } else {
+                                        origin + point(px(width), px(height))
+                                    },
+                                    from_right: on_left,
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            );
+        let close_button = div()
+            .absolute()
+            .top(px(6.))
+            .when(on_left, |el| el.left(px(6.)))
+            .when(!on_left, |el| el.right(px(6.)))
+            .occlude()
+            .invisible()
+            .group_hover("mini", |style| style.visible())
+            .child(
+                overlay_button("mini-close", Icon::Close, "Close the stream")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_player(window, cx))),
+            );
         let box_ = div()
             .id("mini-player")
             .group("mini")
@@ -175,46 +234,8 @@ impl Root {
                         }),
                     ),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(6.))
-                    .left(px(6.))
-                    .occlude()
-                    .invisible()
-                    .group_hover("mini", |style| style.visible())
-                    .child(
-                        overlay_button("mini-resize", Icon::Resize, "Drag to resize")
-                            .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    if let Some(mini) = &mut this.mini {
-                                        mini.drag = Some(Drag::Resize {
-                                            start_width: width,
-                                            start_x: event.position.x,
-                                            anchor: origin + point(px(width), px(height)),
-                                        });
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(6.))
-                    .right(px(6.))
-                    .occlude()
-                    .invisible()
-                    .group_hover("mini", |style| style.visible())
-                    .child(
-                        overlay_button("mini-close", Icon::Close, "Close the stream")
-                            .on_click(cx.listener(|this, _, window, cx| this.close_player(window, cx))),
-                    ),
-            )
+            .child(resize_button)
+            .child(close_button)
             .child(
                 div()
                     .absolute()
@@ -255,6 +276,12 @@ impl Root {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(0xe4e4e7))
                             .child(playing.name.clone()),
+                    )
+                    .child(
+                        ui::icon_button("mini-restore", Icon::Fullscreen, "Return to full player", false)
+                            .w(px(28.))
+                            .h(px(26.))
+                            .on_click(cx.listener(|this, _, _, cx| this.restore_player(cx))),
                     ),
             );
         let dragging = mini.drag.is_some();

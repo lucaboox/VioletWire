@@ -176,14 +176,10 @@ pub fn button(
         .text_color(text)
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover).text_color(theme::text()))
-        .active(move |s| {
-            s.bg(if matches!(style, ButtonStyle::Disabled) {
-                background
-            } else {
-                theme::selected_hover()
-            })
+        .when(!matches!(style, ButtonStyle::Disabled), |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(theme::text()))
+                .active(|s| s.bg(theme::selected_hover()))
         })
         .when_some(glyph, |v, g| v.child(icon(g, 15.).text_color(text)))
         .when(!label.is_empty(), |v| v.child(label))

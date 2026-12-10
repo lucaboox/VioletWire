@@ -1,6 +1,6 @@
 //! VioletWire's dark palette, taken from the Electron app's styles.css.
 
-use gpui::{Rgba, rgb};
+use gpui::{Rgba, rgb, rgba};
 use std::sync::atomic::{AtomicBool, Ordering};
 static OLED: AtomicBool = AtomicBool::new(false);
 pub fn set_oled(oled: bool) {
@@ -60,6 +60,20 @@ pub fn chat_header() -> Rgba {
 }
 pub fn popup() -> Rgba {
     panel(0x18181b)
+}
+pub fn popup_translucent() -> Rgba {
+    if OLED.load(Ordering::Relaxed) {
+        rgba(0x050507f7)
+    } else {
+        rgba(0x151519f7)
+    }
+}
+pub fn panel_translucent() -> Rgba {
+    if OLED.load(Ordering::Relaxed) {
+        rgba(0x040406f5)
+    } else {
+        rgba(0x0f0f12f5)
+    }
 }
 pub fn overlay(opacity: u8) -> Rgba {
     let mut color = surface();

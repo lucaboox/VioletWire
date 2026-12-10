@@ -82,6 +82,7 @@ pub struct Player {
     last_pointer: std::time::Instant,
     controls_task: Option<gpui::Task<()>>,
     volume_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    volume_dragging: bool,
     poll_scheduled: bool,
     /// Bumped to abandon a scheduled poll. Upstream GPUI dropped next-frame
     /// callbacks when a frame was requested during an update: Media Engine's
@@ -209,6 +210,7 @@ impl Player {
             last_pointer: std::time::Instant::now(),
             controls_task: None,
             volume_bounds: Default::default(),
+            volume_dragging: false,
             poll_scheduled: false,
             poll_generation: 0,
             last_polled: std::time::Instant::now(),
@@ -307,15 +309,42 @@ impl Player {
                 cx.notify();
             }
             Ok(None) => {}
-            Err(error) => {
-                eprintln!("Video stopped: {error}.");
-                self.gpu = None;
-                self.failure = Some(error.to_string().into());
-                self.update_awake();
-                cx.notify();
-            }
+            Err(error) => self.handle_gpu_error(error, cx),
         }
         self.schedule_gpu_poll(window, cx);
+    }
+
+    #[cfg(not(windows))]
+    fn handle_gpu_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        eprintln!("Video stopped: {error}.");
+        self.gpu = None;
+        self.failure = Some(error.to_string().into());
+        self.update_awake();
+        cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn handle_gpu_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        let ended = self.gpu.as_ref().is_some_and(GpuPlayback::ended);
+        let probe = std::env::args().any(|arg| arg == "--video-probe-seconds");
+        eprintln!("GPU video stopped: {error}.");
+        self.gpu = None;
+        self.gpu_frame = None;
+        if probe || ended || crate::kick::slug(&self.login).is_some() {
+            self.failure = Some(error.to_string().into());
+        } else {
+            eprintln!("Using CPU compatibility playback.");
+            match Pipeline::start(&self.login) {
+                Ok(pipeline) => {
+                    pipeline.set_audio(self.muted, self.volume);
+                    pipeline.set_paused(self.paused);
+                    self.pipeline = Some(pipeline);
+                }
+                Err(error) => self.failure = Some(error.to_string().into()),
+            }
+        }
+        self.update_awake();
+        cx.notify();
     }
 
     #[cfg(windows)]
@@ -348,30 +377,45 @@ impl Player {
                 cx.notify();
             }
             Ok(None) => {}
-            Err(error) => {
-                let ended = gpu.ended();
-                let probe = std::env::args().any(|arg| arg == "--video-probe-seconds");
-                eprintln!("GPU video stopped: {error}.");
-                self.gpu = None;
-                self.gpu_frame = None;
-                if probe || ended || crate::kick::slug(&self.login).is_some() {
-                    self.failure = Some(error.to_string().into());
-                } else {
-                    eprintln!("Using CPU compatibility playback.");
-                    match Pipeline::start(&self.login) {
-                        Ok(pipeline) => {
-                            pipeline.set_audio(self.muted, self.volume);
-                            pipeline.set_paused(self.paused);
-                            self.pipeline = Some(pipeline);
-                        }
-                        Err(error) => self.failure = Some(error.to_string().into()),
-                    }
-                }
-                self.update_awake();
-                cx.notify();
-            }
+            Err(error) => self.handle_gpu_error(error, cx),
         }
         self.schedule_gpu_poll(window, cx);
+    }
+
+    pub fn has_open_panel(&self) -> bool {
+        self.quality_menu || self.stats_open
+    }
+
+    pub fn close_panels(&mut self, cx: &mut Context<Self>) {
+        if self.quality_menu || self.stats_open {
+            self.quality_menu = false;
+            self.stats_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Restarts playback after an error while preserving presentation, mute,
+    /// volume, focus, and mini-player state.
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let login = self.login.clone();
+        let settings = crate::preferences::get(cx);
+        let presentation = self.presentation;
+        let mini = self.mini;
+        let muted = self.muted;
+        let volume = self.volume;
+        let controls_width = self.controls_width;
+        let focus = self.focus.clone();
+        self.close(window, cx);
+        let mut next = Player::new(&login, &settings);
+        next.presentation = presentation;
+        next.mini = mini;
+        next.muted = muted;
+        next.volume = volume;
+        next.controls_width = controls_width;
+        next.focus = focus;
+        next.apply_audio();
+        *self = next;
+        cx.notify();
     }
 
     pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -508,10 +552,22 @@ impl Player {
         }
     }
 
+    fn set_volume_from_x(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        if let Some(b) = self.volume_bounds.get()
+            && f32::from(b.size.width) > 0.
+        {
+            self.volume = f64::from(((x - b.left()) / b.size.width).clamp(0., 1.));
+            self.muted = false;
+            self.apply_audio();
+            self.save_volume(cx);
+            cx.notify();
+        }
+    }
+
     fn volume_slider(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let bounds = self.volume_bounds.clone();
-        let down = self.volume_bounds.clone();
-        let drag = self.volume_bounds.clone();
+        let fill = if self.muted { 0. } else { self.volume as f32 };
+        let thumb_x = (fill * width).clamp(5., (width - 5.).max(5.)) - 5.;
         div()
             .id("volume-slider")
             .w(px(width))
@@ -540,43 +596,39 @@ impl Player {
                     .child(
                         div()
                             .h_full()
-                            .w(gpui::relative(if self.muted {
-                                0.
-                            } else {
-                                self.volume as f32
-                            }))
+                            .w(gpui::relative(fill))
                             .rounded_full()
                             .bg(theme::violet_hover()),
                     ),
             )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(thumb_x))
+                    .top(px(6.))
+                    .size(px(10.))
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .shadow_sm(),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    if let Some(b) = down.get() {
-                        this.volume =
-                            f64::from(((event.position.x - b.left()) / b.size.width).clamp(0., 1.));
-                        this.muted = false;
-                        this.apply_audio();
-                        this.save_volume(cx);
-                        cx.notify();
-                    }
+                    this.volume_dragging = true;
+                    this.set_volume_from_x(event.position.x, cx);
                     cx.stop_propagation();
                 }),
             )
-            .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if event.pressed_button == Some(gpui::MouseButton::Left)
-                        && let Some(b) = drag.get()
-                    {
-                        this.volume =
-                            f64::from(((event.position.x - b.left()) / b.size.width).clamp(0., 1.));
-                        this.muted = false;
-                        this.apply_audio();
-                        this.save_volume(cx);
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                let delta = match event.delta {
+                    gpui::ScrollDelta::Lines(point) => point.y,
+                    gpui::ScrollDelta::Pixels(point) => f32::from(point.y) / 40.,
+                };
+                if delta != 0. {
+                    this.change_volume(if delta > 0. { 0.05 } else { -0.05 }, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .into_any_element()
     }
 
@@ -718,29 +770,35 @@ impl Player {
             })
             .when(self.gpu.is_some(), |bar| {
                 bar.child(
-                    ui::video_button(
-                        "quality",
-                        Icon::Quality,
-                        "Stream quality",
-                        self.quality_menu,
-                    )
-                    .w_auto()
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .when(width >= 560., |button| {
-                        button.child(
-                            div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(self.quality_text()),
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            ui::video_button(
+                                "quality",
+                                Icon::Quality,
+                                "Stream quality",
+                                self.quality_menu,
+                            )
+                            .w_auto()
+                            .px(px(9.))
+                            .gap(px(6.))
+                            .when(width >= 560., |button| {
+                                button.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::text())
+                                        .child(self.quality_text()),
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quality_menu = !this.quality_menu;
+                                this.stats_hovered = false;
+                                cx.notify();
+                            })),
                         )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quality_menu = !this.quality_menu;
-                        this.stats_hovered = false;
-                        cx.notify();
-                    })),
+                        .when(self.quality_menu, |control| control.child(self.quality_menu(cx))),
                 )
             })
             .child(
@@ -862,7 +920,7 @@ impl Player {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(rgba(0xffffff24))
-                        .bg(rgba(0x141417f7))
+                        .bg(theme::popup_translucent())
                         .shadow_lg()
                         .child(
                             div()
@@ -970,7 +1028,7 @@ impl Player {
             .rounded(px(11.))
             .border_1()
             .border_color(rgba(0xffffff1f))
-            .bg(rgba(0x0f0f12f5))
+            .bg(theme::panel_translucent())
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -1071,17 +1129,13 @@ impl Player {
         div()
             .id("quality-menu")
             .absolute()
-            .right(px(if self.presentation.0 && self.presentation.1 {
-                370.
-            } else {
-                112.
-            }))
-            .bottom(px(58.))
+            .right_0()
+            .bottom(px(40.))
             .w(px(230.))
             .rounded(px(11.))
             .border_1()
             .border_color(rgba(0xffffff1f))
-            .bg(rgba(0x151519f7))
+            .bg(theme::popup_translucent())
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -1107,7 +1161,7 @@ impl Player {
                             .child(if loading {
                                 "Loading this channel's qualities…"
                             } else {
-                                "Changing quality briefly reconnects playback."
+                                "Switches smoothly once the new quality is ready."
                             }),
                     ),
             )
@@ -1230,9 +1284,19 @@ impl Render for Player {
                         .await;
                     if this
                         .update(cx, |this, cx| {
-                            // Statistics must keep updating independently of
-                            // decoded frames, including while paused/stalled.
-                            if (this.stats_open
+                            // If `poll_gpu` has not run recently, the window is
+                            // minimized/hidden and GPUI is not painting frames.
+                            // Keep Media Engine's video presenter drained here
+                            // without blitting or polling UI stats.
+                            let hidden = this.last_polled.elapsed()
+                                > std::time::Duration::from_millis(350);
+                            if hidden {
+                                if let Some(gpu) = &mut this.gpu
+                                    && let Err(error) = gpu.tick_hidden()
+                                {
+                                    this.handle_gpu_error(error, cx);
+                                }
+                            } else if (this.stats_open
                                 || this.stats_hovered
                                 || this.controls_visible
                                 || this.fps_overlay)
@@ -1254,12 +1318,12 @@ impl Render for Player {
                             {
                                 this.poll_generation += 1;
                                 this.poll_scheduled = false;
-                                this.last_polled = std::time::Instant::now();
                                 cx.notify();
                             }
                             if !this.paused
                                 && !this.controls_hovered
                                 && !this.quality_menu
+                                && !this.volume_dragging
                                 && this.controls_visible
                                 && this.last_pointer.elapsed() > this.controls_hide_delay
                             {
@@ -1344,8 +1408,9 @@ impl Render for Player {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    if this.quality_menu {
+                    if this.quality_menu || this.stats_open {
                         this.quality_menu = false;
+                        this.stats_open = false;
                         cx.notify();
                         return;
                     }
@@ -1499,15 +1564,9 @@ impl Render for Player {
                                             Some(Icon::Refresh),
                                             ui::ButtonStyle::Primary,
                                         )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                let login = this.login.clone();
-                                                let settings = crate::preferences::get(cx);
-                                                this.close(window, cx);
-                                                *this = Player::new(&login, &settings);
-                                                cx.notify();
-                                            }),
-                                        ),
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.retry(window, cx);
+                                        })),
                                     )
                                 }),
                         ),
@@ -1516,8 +1575,34 @@ impl Render for Player {
             .when(self.stats_open, |view| {
                 view.child(self.stats_panel(stats.as_ref(), cx))
             })
-            .when(self.quality_menu, |view| view.child(self.quality_menu(cx)))
             .when_some(controls, |view, controls| view.child(controls))
+            .when(self.volume_dragging, |view| {
+                view.child(
+                    div()
+                        .id("volume-drag-layer")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor_pointer()
+                        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.set_volume_from_x(event.position.x, cx);
+                        }))
+                        .on_mouse_up(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.volume_dragging = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.volume_dragging = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
     }
 }
 

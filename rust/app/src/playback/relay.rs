@@ -28,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError, Weak,
+    Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -114,6 +114,7 @@ struct Session {
     playlist: Mutex<Playlist>,
     status: Arc<Status>,
     pieces: Mutex<Option<parts::Pieces>>,
+    pieces_ready: Condvar,
     allow_parts: bool,
 }
 
@@ -330,8 +331,10 @@ impl Relayed {
 impl Drop for Relayed {
     fn drop(&mut self) {
         self.status.cancelled.store(true, Ordering::Release);
-        if let Ok(relay) = relay() {
-            lock(&relay.sessions).remove(&self.id);
+        if let Ok(relay) = relay()
+            && let Some(session) = lock(&relay.sessions).remove(&self.id)
+        {
+            session.pieces_ready.notify_all();
         }
     }
 }
@@ -347,6 +350,7 @@ pub fn register(upstream: &str, allow_parts: bool) -> Result<Relayed> {
         playlist: Mutex::new(Playlist::default()),
         status: status.clone(),
         pieces: Mutex::new(None),
+        pieces_ready: Condvar::new(),
         allow_parts,
     });
     lock(&relay.sessions).insert(id, session.clone());
@@ -497,27 +501,38 @@ impl Relay {
         }
         let mut next = 0;
         while !session.status.cancelled.load(Ordering::Acquire) {
-            let piece = lock(&session.pieces)
-                .as_ref()
-                .and_then(|pieces| pieces.next(next));
-            if let Some((sequence, bytes)) = piece {
-                if sequence != next {
-                    return;
+            let piece = {
+                let mut pieces = lock(&session.pieces);
+                loop {
+                    if let Some(found) = pieces.as_ref().and_then(|p| p.next(next)) {
+                        break Some(found);
+                    }
+                    if session.status.cancelled.load(Ordering::Acquire)
+                        || lock(&session.status.failure).is_some()
+                    {
+                        break None;
+                    }
+                    pieces = session
+                        .pieces_ready
+                        .wait_timeout(pieces, Duration::from_millis(250))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
                 }
-                if write!(stream, "{:x}\r\n", bytes.len()).is_err()
-                    || stream.write_all(&bytes).is_err()
-                    || stream.write_all(b"\r\n").is_err()
-                    || stream.flush().is_err()
-                {
-                    return;
-                }
-                next += 1;
-            } else {
-                if lock(&session.status.failure).is_some() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
+            };
+            let Some((sequence, bytes)) = piece else {
+                return;
+            };
+            if sequence != next {
+                return;
             }
+            if write!(stream, "{:x}\r\n", bytes.len()).is_err()
+                || stream.write_all(&bytes).is_err()
+                || stream.write_all(b"\r\n").is_err()
+                || stream.flush().is_err()
+            {
+                return;
+            }
+            next += 1;
         }
         let _ = stream.write_all(b"0\r\n\r\n");
     }
@@ -776,8 +791,17 @@ fn absolute(uri: &str, base: &str) -> String {
         return uri.to_owned();
     }
     let base = base.split('?').next().unwrap_or(base);
+    if uri.starts_with('/')
+        && let Some(scheme_end) = base.find("://")
+    {
+        let after_scheme = scheme_end + 3;
+        let origin_end = base[after_scheme..]
+            .find('/')
+            .map_or(base.len(), |slash| after_scheme + slash);
+        return format!("{}{uri}", &base[..origin_end]);
+    }
     match base.rfind('/') {
-        Some(slash) => format!("{}{}", &base[..=slash], uri.trim_start_matches('/')),
+        Some(slash) => format!("{}{uri}", &base[..=slash]),
         None => uri.to_owned(),
     }
 }
@@ -1402,5 +1426,22 @@ mod tests {
         assert!(relay.respond("/wrong/1/live.m3u8").is_none());
         assert!(relay.respond("/abc/2/live.m3u8").is_none());
         assert!(relay.respond("/abc/../1/live.m3u8").is_none());
+    }
+
+    #[test]
+    fn resolves_relative_and_root_relative_uris() {
+        let base = "https://cdn.example/live/channel/index.m3u8?token=abc";
+        assert_eq!(
+            absolute("seg-1.ts", base),
+            "https://cdn.example/live/channel/seg-1.ts"
+        );
+        assert_eq!(
+            absolute("/v1/seg-1.ts", base),
+            "https://cdn.example/v1/seg-1.ts"
+        );
+        assert_eq!(
+            absolute("https://other.example/seg.ts", base),
+            "https://other.example/seg.ts"
+        );
     }
 }

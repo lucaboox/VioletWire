@@ -39,6 +39,7 @@ const FIRST_FRAME_GRACE: Duration = Duration::from_secs(15);
 /// Reconnects in a row without a single frame before playback gives up.
 const MAX_RECONNECTS: u32 = 3;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(25);
+const KICK_LOOKUP_TIMEOUT: Duration = Duration::from_secs(65);
 const STATS_EVERY: Duration = Duration::from_millis(500);
 /// Playlist reads that may fail in a row before the stream counts as gone.
 const MAX_LIST_FAILURES: u32 = 12;
@@ -618,6 +619,12 @@ impl GpuPlayback {
         (self.frame_times.len() - 1) as f64 / window.as_secs_f64()
     }
 
+    /// Called while the window is hidden/minimized. On Linux, `shared.rs`
+    /// already drops stale frames on its own thread, so nothing extra is needed.
+    pub fn tick_hidden(&mut self) -> Result<()> {
+        self.receive_lookup()
+    }
+
     /// Called on every display refresh; returns a frame when a new one is due.
     pub fn poll(&mut self) -> Result<Option<Arc<RenderImage>>> {
         let now = Instant::now();
@@ -711,9 +718,14 @@ impl GpuPlayback {
             return Ok(());
         };
         let (purpose, started) = (*purpose, *started);
+        let timeout = if crate::kick::slug(&self.login).is_some() {
+            KICK_LOOKUP_TIMEOUT
+        } else {
+            LOOKUP_TIMEOUT
+        };
         let result = match lookup.result.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) if started.elapsed() < LOOKUP_TIMEOUT => return Ok(()),
+            Err(mpsc::TryRecvError::Empty) if started.elapsed() < timeout => return Ok(()),
             _ => Err(anyhow::anyhow!("Stream lookup timed out.")),
         };
         self.lookup = None;

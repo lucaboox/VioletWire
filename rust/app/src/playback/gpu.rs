@@ -32,6 +32,9 @@ use windows::{
 /// returns it to the live edge, and then how long that may take before it
 /// reconnects instead.
 const FREEZE_AFTER: Duration = Duration::from_secs(4);
+/// Shorter grace right after the window is restored from minimized/hidden, so
+/// a video stream that stalled while hidden recovers promptly.
+const RESTORE_FREEZE_AFTER: Duration = Duration::from_secs(1);
 const RECONNECT_AFTER: Duration = Duration::from_secs(6);
 /// A newly built engine (start, quality change, reconnect) gets this long to
 /// show its first frame before the watchdog steps in.
@@ -46,6 +49,8 @@ const DRIFT_SECONDS: f64 = 6.0;
 const DRIFT_FOR: Duration = Duration::from_secs(5);
 /// A lookup that has not answered by now has failed.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(25);
+/// Kick's first browser check can take up to 60 s in `playback/kick.rs`.
+const KICK_LOOKUP_TIMEOUT: Duration = Duration::from_secs(65);
 /// Statistics are cheap but not free; refresh them at most this often.
 const STATS_EVERY: Duration = Duration::from_millis(500);
 
@@ -197,6 +202,9 @@ pub struct GpuPlayback {
     frame_times: VecDeque<Instant>,
     last_frame_at: Instant,
     last_poll_at: Option<Instant>,
+    /// Set when `poll()` resumes after the window was hidden/minimized; cleared
+    /// once a frame renders on screen.
+    restored_at: Option<Instant>,
     watchdog: Watchdog,
     stall_recoveries: u32,
     compressor: compressor::Switch,
@@ -266,6 +274,7 @@ impl GpuPlayback {
             frame_times: VecDeque::new(),
             last_frame_at: Instant::now(),
             last_poll_at: None,
+            restored_at: None,
             watchdog: Watchdog::Watching,
             stall_recoveries: 0,
             compressor,
@@ -483,11 +492,15 @@ impl GpuPlayback {
     /// Called on the UI/render thread; only a new decoder timestamp causes a draw.
     pub fn poll(&mut self, device: ID3D11Device) -> Result<Option<WindowsSurface>> {
         let now = Instant::now();
-        // Polling stops while the window is hidden; that gap is not a freeze.
+        // Polling stops while the window is hidden; that gap is not a freeze,
+        // but we arm a shorter recovery grace so a stalled decoder snaps back quickly.
         if self
             .last_poll_at
-            .is_none_or(|at| now.duration_since(at) > Duration::from_secs(1))
+            .is_some_and(|at| now.duration_since(at) > Duration::from_secs(1))
         {
+            self.last_frame_at = now;
+            self.restored_at = Some(now);
+        } else if self.last_poll_at.is_none() {
             self.last_frame_at = now;
         }
         self.last_poll_at = Some(now);
@@ -652,6 +665,7 @@ impl GpuPlayback {
                 self.frame_times.pop_front();
             }
             self.keep_near_live(now);
+            self.restored_at = None;
         } else {
             self.watch_for_freeze(now)?;
         }
@@ -665,14 +679,94 @@ impl GpuPlayback {
         Ok(frame)
     }
 
+    /// Lightweight tick called while the window is minimized/hidden and GPUI is
+    /// not rendering frames. Keeps Media Engine's frame-server presenter drained
+    /// via `OnVideoStreamTick` (without blitting to a D3D11 texture) so video
+    /// stays in sync with audio and recovers from errors/stalls in the background.
+    pub fn tick_hidden(&mut self) -> Result<()> {
+        let now = Instant::now();
+        self.receive_lookup()?;
+        if !self.parts_disabled
+            && self
+                .relayed
+                .as_ref()
+                .is_some_and(|relayed| relayed.parts_active() && relayed.failure().is_some())
+        {
+            let retryable = self.relayed.as_ref().is_some_and(relay::Relayed::retryable);
+            if !(retryable && self.may_restart_progressive(now)) {
+                self.parts_disabled = true;
+            }
+            self.reconnect()?;
+            return Ok(());
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(());
+        };
+        let error = engine.events.error.load(Ordering::Acquire);
+        if error != 0 {
+            if self.watchdog == Watchdog::Reconnecting && self.lookup.is_some() {
+                return Ok(());
+            }
+            if self
+                .relayed
+                .as_ref()
+                .is_some_and(relay::Relayed::continuous)
+                && !self.parts_disabled
+            {
+                let jumped = engine
+                    .sample_input
+                    .as_ref()
+                    .is_some_and(super::media_source::Input::jumped);
+                if !(jumped && self.may_restart_progressive(now)) {
+                    self.parts_disabled = true;
+                }
+                self.reconnect()?;
+                return Ok(());
+            }
+            if self.frames > 0 && self.watchdog != Watchdog::Reconnecting {
+                self.reconnect()?;
+                return Ok(());
+            }
+            bail!("Windows could not decode this stream (media error {error}).");
+        }
+        if engine.events.ended.load(Ordering::Acquire) {
+            if self
+                .relayed
+                .as_ref()
+                .is_some_and(relay::Relayed::continuous)
+                && !self.parts_disabled
+            {
+                if !self.may_restart_progressive(now) {
+                    self.parts_disabled = true;
+                }
+                self.reconnect()?;
+                return Ok(());
+            }
+            bail!("The stream ended.");
+        }
+        if engine.tick_without_transfer()?.is_some() {
+            self.last_frame_at = now;
+            self.watchdog = Watchdog::Watching;
+            self.keep_near_live(now);
+        } else {
+            self.watch_for_freeze(now)?;
+        }
+        Ok(())
+    }
+
     fn receive_lookup(&mut self) -> Result<()> {
         let Some((lookup, purpose, started)) = &self.lookup else {
             return Ok(());
         };
         let (purpose, started) = (*purpose, *started);
+        let timeout = if crate::kick::slug(&self.login).is_some() {
+            KICK_LOOKUP_TIMEOUT
+        } else {
+            LOOKUP_TIMEOUT
+        };
         let result = match lookup.result.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) if started.elapsed() < LOOKUP_TIMEOUT => return Ok(()),
+            Err(mpsc::TryRecvError::Empty) if started.elapsed() < timeout => return Ok(()),
             _ => Err(anyhow::anyhow!("Stream lookup timed out.")),
         };
         self.lookup = None;
@@ -870,7 +964,7 @@ impl GpuPlayback {
         }
         if latency > super::relay::cushion() + DRIFT_SECONDS {
             let since = *self.drifting_since.get_or_insert(now);
-            if now.duration_since(since) > DRIFT_FOR {
+            if self.restored_at.is_some() || now.duration_since(since) > DRIFT_FOR {
                 engine.seek_to(super::relay::cushion());
                 self.live_seeks += 1;
                 self.drifting_since = None;
@@ -910,6 +1004,8 @@ impl GpuPlayback {
         let quiet = now.duration_since(self.last_frame_at);
         let allowed = if self.engine_frames == 0 {
             FIRST_FRAME_GRACE
+        } else if self.restored_at.is_some() {
+            RESTORE_FREEZE_AFTER
         } else {
             FREEZE_AFTER
         };
@@ -1190,6 +1286,24 @@ impl Engine {
             let extended = self.engine().cast::<IMFMediaEngineEx>().ok()?;
             let value = extended.GetStatistics(which).ok()?;
             u64::try_from(&value).ok()
+        }
+    }
+
+    /// Advances Media Engine's video presenter while minimized without blitting
+    /// into a D3D11 texture.
+    fn tick_without_transfer(&mut self) -> Result<Option<f64>> {
+        // SAFETY: plain COM call on the UI thread; no GPU transfer or texture access.
+        unsafe {
+            let engine = self.engine();
+            let mut timestamp = 0;
+            let result = (engine.vtable().OnVideoStreamTick)(engine.as_raw(), &mut timestamp);
+            if result == HRESULT(1) {
+                return Ok(None);
+            }
+            result.ok()?;
+            let seconds = timestamp as f64 / 10_000_000.;
+            self.presented_time = Some(seconds);
+            Ok(Some(seconds))
         }
     }
 

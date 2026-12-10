@@ -3048,156 +3048,175 @@ impl Render for Root {
                 .view
                 .update(cx, |player, _| player.set_controls_delay(controls_delay));
         }
-        // Debug aid: `VIOLETWIRE_PROBE_MULTI=a,b,c` opens multistream with those
-        // channels once the followed list has loaded.
-        static PROBE_MULTI: std::sync::Once = std::sync::Once::new();
-        if self.loaded
-            && let Ok(channels) = std::env::var("VIOLETWIRE_PROBE_MULTI")
-        {
-            PROBE_MULTI.call_once(|| {
-                self.enter_multi(cx);
-                for login in channels.split(',').filter(|login| crate::format::is_channel(login)) {
-                    self.add_tile(login, login.to_owned().into(), cx);
-                }
-                self.activate_tile(0, cx);
-            });
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_CHAT_SETTINGS=1` opens Settings > Chat.
-        if std::env::var_os("VIOLETWIRE_PROBE_CHAT_SETTINGS").is_some() && self.loaded {
-            static OPENED: std::sync::Once = std::sync::Once::new();
-            OPENED.call_once(|| {
-                self.settings_open = true;
-                // `about` opens About; `search:<text>` types into the search.
-                let which = std::env::var("VIOLETWIRE_PROBE_CHAT_SETTINGS").unwrap_or_default();
-                self.settings.update(cx, |settings, cx| match which.strip_prefix("search:") {
-                    Some(text) => settings.probe_search(text, cx),
-                    None if which == "about" => settings.probe_section(crate::settings::Section::About, cx),
-                    None => settings.probe_section(crate::settings::Section::Chat, cx),
+        // Debug probe env vars are read once per process rather than on every render.
+        static PROBES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let any_probe = *PROBES.get_or_init(|| {
+            [
+                "VIOLETWIRE_PROBE_MULTI",
+                "VIOLETWIRE_PROBE_CHAT_SETTINGS",
+                "VIOLETWIRE_PROBE_CHAT_PANEL",
+                "VIOLETWIRE_PROBE_OVERLAY",
+                "VIOLETWIRE_PROBE_MINI",
+                "VIOLETWIRE_PROBE_POPOUT",
+                "VIOLETWIRE_PROBE_PREVIEW",
+                "VIOLETWIRE_PROBE_SEARCH",
+                "VIOLETWIRE_PROBE_KICK_BROWSE",
+            ]
+            .into_iter()
+            .any(|name| std::env::var_os(name).is_some())
+        });
+        if any_probe {
+            // Debug aid: `VIOLETWIRE_PROBE_MULTI=a,b,c` opens multistream with those
+            // channels once the followed list has loaded.
+            static PROBE_MULTI: std::sync::Once = std::sync::Once::new();
+            if self.loaded
+                && let Ok(channels) = std::env::var("VIOLETWIRE_PROBE_MULTI")
+            {
+                PROBE_MULTI.call_once(|| {
+                    self.enter_multi(cx);
+                    for login in channels.split(',').filter(|login| crate::format::is_channel(login)) {
+                        self.add_tile(login, login.to_owned().into(), cx);
+                    }
+                    self.activate_tile(0, cx);
                 });
-                self.load_chat_colors(cx);
-            });
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_CHAT_PANEL=users|thread` opens that chat panel.
-        if let Ok(which) = std::env::var("VIOLETWIRE_PROBE_CHAT_PANEL")
-            && let Some(playing) = self.current()
-        {
-            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !DONE.load(std::sync::atomic::Ordering::Relaxed) {
-                let chat = playing.chat.clone();
-                if chat.update(cx, |chat, cx| chat.probe_panel(&which, cx)) {
-                    DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Debug aid: `VIOLETWIRE_PROBE_CHAT_SETTINGS=1` opens Settings > Chat.
+            if std::env::var_os("VIOLETWIRE_PROBE_CHAT_SETTINGS").is_some() && self.loaded {
+                static OPENED: std::sync::Once = std::sync::Once::new();
+                OPENED.call_once(|| {
+                    self.settings_open = true;
+                    // `about` opens About; `search:<text>` types into the search.
+                    let which = std::env::var("VIOLETWIRE_PROBE_CHAT_SETTINGS").unwrap_or_default();
+                    self.settings.update(cx, |settings, cx| match which.strip_prefix("search:") {
+                        Some(text) => settings.probe_search(text, cx),
+                        None if which == "about" => settings.probe_section(crate::settings::Section::About, cx),
+                        None => settings.probe_section(crate::settings::Section::Chat, cx),
+                    });
+                    self.load_chat_colors(cx);
+                });
+            }
+            // Debug aid: `VIOLETWIRE_PROBE_CHAT_PANEL=users|thread` opens that chat panel.
+            if let Ok(which) = std::env::var("VIOLETWIRE_PROBE_CHAT_PANEL")
+                && let Some(playing) = self.current()
+            {
+                static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !DONE.load(std::sync::atomic::Ordering::Relaxed) {
+                    let chat = playing.chat.clone();
+                    if chat.update(cx, |chat, cx| chat.probe_panel(&which, cx)) {
+                        DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_OVERLAY=<left>,<top>,<width>,<height>`
-        // shows chat as the overlay, placed there as if dragged.
-        if let Ok(place) = std::env::var("VIOLETWIRE_PROBE_OVERLAY")
-            && self.playing.is_some()
-            && !self.overlay_chat
-        {
-            self.overlay_chat = true;
-            let values: Vec<f32> = place.split(',').filter_map(|value| value.trim().parse().ok()).collect();
-            if let [left, top, width, height] = values[..] {
-                self.overlay_live = Some(crate::preferences::OverlayPlacement { left, top, width, height });
+            // Debug aid: `VIOLETWIRE_PROBE_OVERLAY=<left>,<top>,<width>,<height>`
+            // shows chat as the overlay, placed there as if dragged.
+            if let Ok(place) = std::env::var("VIOLETWIRE_PROBE_OVERLAY")
+                && self.playing.is_some()
+                && !self.overlay_chat
+            {
+                self.overlay_chat = true;
+                let values: Vec<f32> = place.split(',').filter_map(|value| value.trim().parse().ok()).collect();
+                if let [left, top, width, height] = values[..] {
+                    self.overlay_live = Some(crate::preferences::OverlayPlacement { left, top, width, height });
+                }
             }
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_MINI=1` goes Home 6 s into a stream,
-        // leaving it in the mini player.
-        if std::env::var_os("VIOLETWIRE_PROBE_MINI").is_some() && self.playing.is_some() {
-            static MINIMIZED: std::sync::Once = std::sync::Once::new();
-            MINIMIZED.call_once(|| {
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(6)).await;
-                    let _ = this.update_in(cx, |this, window, cx| this.show_section(Section::Home, window, cx));
-                })
-                .detach();
-            });
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_POPOUT=1` pops chat out once playing.
-        if std::env::var_os("VIOLETWIRE_PROBE_POPOUT").is_some() && self.playing.is_some() {
-            static POPPED: std::sync::Once = std::sync::Once::new();
-            // Outside this render, as a click would be: opening a window
-            // while painting one is not allowed.
-            POPPED.call_once(|| {
-                cx.spawn(async move |this, cx| {
-                    // `player:` pops the video out instead of chat; a `.png`
-                    // path saves that window after ten seconds.
-                    // Once playback has settled, so a stall shows on its own.
-                    cx.background_executor().timer(Duration::from_secs(10)).await;
-                    let setting = std::env::var("VIOLETWIRE_PROBE_POPOUT").unwrap_or_default();
-                    let player = setting.starts_with("player");
-                    let _ = this.update(cx, |this, cx| {
-                        if player { this.toggle_player_window(cx) } else { this.toggle_chat_window(cx) }
-                    });
-                    cx.background_executor().timer(Duration::from_secs(10)).await;
-                    let path = setting.trim_start_matches("player:").to_owned();
-                    if path.ends_with(".png") {
-                        let handle = this
-                            .update(cx, |this, _| if player { this.player_popped } else { this.chat_popped })
-                            .ok()
-                            .flatten();
-                        if let Some(handle) = handle {
-                            let _ = handle.update(cx, |_, window, _| {
-                                if let Ok((width, height, pixels)) = crate::capture(window) {
-                                    let _ = image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8);
-                                }
-                            });
+            // Debug aid: `VIOLETWIRE_PROBE_MINI=1` goes Home 6 s into a stream,
+            // leaving it in the mini player.
+            if std::env::var_os("VIOLETWIRE_PROBE_MINI").is_some() && self.playing.is_some() {
+                static MINIMIZED: std::sync::Once = std::sync::Once::new();
+                MINIMIZED.call_once(|| {
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(6)).await;
+                        let _ = this.update_in(cx, |this, window, cx| this.show_section(Section::Home, window, cx));
+                    })
+                    .detach();
+                });
+            }
+            // Debug aid: `VIOLETWIRE_PROBE_POPOUT=1` pops chat out once playing.
+            if std::env::var_os("VIOLETWIRE_PROBE_POPOUT").is_some() && self.playing.is_some() {
+                static POPPED: std::sync::Once = std::sync::Once::new();
+                // Outside this render, as a click would be: opening a window
+                // while painting one is not allowed.
+                POPPED.call_once(|| {
+                    cx.spawn(async move |this, cx| {
+                        // `player:` pops the video out instead of chat; a `.png`
+                        // path saves that window after ten seconds.
+                        // Once playback has settled, so a stall shows on its own.
+                        cx.background_executor().timer(Duration::from_secs(10)).await;
+                        let setting = std::env::var("VIOLETWIRE_PROBE_POPOUT").unwrap_or_default();
+                        let player = setting.starts_with("player");
+                        let _ = this.update(cx, |this, cx| {
+                            if player { this.toggle_player_window(cx) } else { this.toggle_chat_window(cx) }
+                        });
+                        cx.background_executor().timer(Duration::from_secs(10)).await;
+                        let path = setting.trim_start_matches("player:").to_owned();
+                        if path.ends_with(".png") {
+                            let handle = this
+                                .update(cx, |this, _| if player { this.player_popped } else { this.chat_popped })
+                                .ok()
+                                .flatten();
+                            if let Some(handle) = handle {
+                                let _ = handle.update(cx, |_, window, _| {
+                                    if let Ok((width, height, pixels)) = crate::capture(window) {
+                                        let _ = image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8);
+                                    }
+                                });
+                            }
                         }
-                    }
-                })
-                .detach();
-            });
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_PREVIEW=url` previews a link in chat.
-        if let Ok(url) = std::env::var("VIOLETWIRE_PROBE_PREVIEW")
-            && let Some(playing) = self.current()
-        {
-            static PREVIEWED: std::sync::Once = std::sync::Once::new();
-            let chat = playing.chat.clone();
-            PREVIEWED.call_once(|| chat.update(cx, |chat, cx| chat.probe_preview(&url, cx)));
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_SEARCH=text` types into the top search box.
-        if let Ok(text) = std::env::var("VIOLETWIRE_PROBE_SEARCH") {
-            static TYPED: std::sync::Once = std::sync::Once::new();
-            if self.loaded {
-                TYPED.call_once(|| {
-                    self.channel_input.update(cx, |input, cx| {
-                        input.clear(cx);
-                        input.append(&text, cx);
+                    })
+                    .detach();
+                });
+            }
+            // Debug aid: `VIOLETWIRE_PROBE_PREVIEW=url` previews a link in chat.
+            if let Ok(url) = std::env::var("VIOLETWIRE_PROBE_PREVIEW")
+                && let Some(playing) = self.current()
+            {
+                static PREVIEWED: std::sync::Once = std::sync::Once::new();
+                let chat = playing.chat.clone();
+                PREVIEWED.call_once(|| chat.update(cx, |chat, cx| chat.probe_preview(&url, cx)));
+            }
+            // Debug aid: `VIOLETWIRE_PROBE_SEARCH=text` types into the top search box.
+            if let Ok(text) = std::env::var("VIOLETWIRE_PROBE_SEARCH") {
+                static TYPED: std::sync::Once = std::sync::Once::new();
+                if self.loaded {
+                    TYPED.call_once(|| {
+                        self.channel_input.update(cx, |input, cx| {
+                            input.clear(cx);
+                            input.append(&text, cx);
+                        });
+                        self.search_changed(cx);
+                        if std::env::var_os("VIOLETWIRE_PROBE_SEARCH_PAGE").is_some() {
+                            self.submit_search(window, cx);
+                        }
                     });
-                    self.search_changed(cx);
-                    if std::env::var_os("VIOLETWIRE_PROBE_SEARCH_PAGE").is_some() {
-                        self.submit_search(window, cx);
-                    }
-                });
+                }
             }
-        }
-        // Debug aid: `VIOLETWIRE_PROBE_KICK_BROWSE=1` opens Kick's Browse, then
-        // its first category, and logs what loads.
-        if std::env::var_os("VIOLETWIRE_PROBE_KICK_BROWSE").is_some() {
-            static OPENED: std::sync::Once = std::sync::Once::new();
-            static PICKED: std::sync::Once = std::sync::Once::new();
-            static LOGGED: std::sync::Once = std::sync::Once::new();
-            OPENED.call_once(|| {
-                self.show_section(Section::Browse, window, cx);
-                self.set_browse_kick(true, cx);
-            });
-            if self.browse.kick && self.browse.selected.is_none() && !self.browse.categories.is_empty() {
-                let first = self.browse.categories[0].clone();
-                PICKED.call_once(|| {
-                    eprintln!("[probe] kick categories={} first={}", self.browse.categories.len(), first.name);
-                    self.open_category(first, window, cx);
+            // Debug aid: `VIOLETWIRE_PROBE_KICK_BROWSE=1` opens Kick's Browse, then
+            // its first category, and logs what loads.
+            if std::env::var_os("VIOLETWIRE_PROBE_KICK_BROWSE").is_some() {
+                static OPENED: std::sync::Once = std::sync::Once::new();
+                static PICKED: std::sync::Once = std::sync::Once::new();
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                OPENED.call_once(|| {
+                    self.show_section(Section::Browse, window, cx);
+                    self.set_browse_kick(true, cx);
                 });
-            }
-            if self.browse.selected.is_some() && !self.browse.streams_loading && (self.browse.error.is_some() || !self.browse.streams.is_empty()) {
-                LOGGED.call_once(|| {
-                    eprintln!(
-                        "[probe] kick streams={} more={} error={:?}",
-                        self.browse.streams.len(),
-                        self.browse.streams_cursor.is_some(),
-                        self.browse.error
-                    );
-                });
+                if self.browse.kick && self.browse.selected.is_none() && !self.browse.categories.is_empty() {
+                    let first = self.browse.categories[0].clone();
+                    PICKED.call_once(|| {
+                        eprintln!("[probe] kick categories={} first={}", self.browse.categories.len(), first.name);
+                        self.open_category(first, window, cx);
+                    });
+                }
+                if self.browse.selected.is_some() && !self.browse.streams_loading && (self.browse.error.is_some() || !self.browse.streams.is_empty()) {
+                    LOGGED.call_once(|| {
+                        eprintln!(
+                            "[probe] kick streams={} more={} error={:?}",
+                            self.browse.streams.len(),
+                            self.browse.streams_cursor.is_some(),
+                            self.browse.error
+                        );
+                    });
+                }
             }
         }
         self.sync_tiles(cx);
@@ -3285,6 +3304,14 @@ impl Render for Root {
                     && playing.chat.read(cx).has_card()
                 {
                     playing.chat.update(cx, |chat, cx| chat.close_card(cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "escape"
+                    && let Some(playing) = this.current()
+                    && playing.view.read(cx).has_open_panel()
+                {
+                    playing.view.update(cx, |player, cx| player.close_panels(cx));
                     cx.stop_propagation();
                     return;
                 }

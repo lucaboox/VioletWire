@@ -12,6 +12,7 @@ const MAX_FRAGMENT: u64 = 16 * 1024 * 1024;
 fn reset(session: &Session, reason: &str) -> bool {
     session.status.retryable.store(true, Ordering::Release);
     *lock(&session.status.failure) = Some(reason.into());
+    session.pieces_ready.notify_all();
     true
 }
 
@@ -305,6 +306,7 @@ fn download(
                     .as_mut()
                     .unwrap()
                     .push_raw(&bytes[pending.raw_published..]);
+                session.pieces_ready.notify_all();
                 pending.raw_published = bytes.len();
                 if !session.status.ready.load(Ordering::Acquire) {
                     *lock(&session.status.start_date) = source.date;
@@ -390,6 +392,8 @@ fn download(
                 *lock(&session.status.start_date) = source.date;
                 session.status.ready.store(true, Ordering::Release);
             }
+            drop(pieces);
+            session.pieces_ready.notify_all();
         }
         if complete {
             if std::env::var_os("VIOLETWIRE_PLAYBACK_LOG").is_some() {
@@ -548,6 +552,7 @@ pub(super) fn run(relay: &Relay, session: &Session) -> bool {
     while !session.status.cancelled.load(Ordering::Acquire) {
         if !LOW_LATENCY.load(Ordering::Acquire) {
             *lock(&session.status.failure) = Some("Playback latency mode changed.".into());
+            session.pieces_ready.notify_all();
             return true;
         }
         session.status.ad_break.store(
@@ -692,12 +697,14 @@ pub(super) fn run(relay: &Relay, session: &Session) -> bool {
                     }
                     *lock(&session.status.failure) =
                         Some("This stream cannot safely use short TS pieces.".into());
+                    session.pieces_ready.notify_all();
                     return true;
                 }
             }
         }
         if started.elapsed() > PRIME_FOR && !session.status.ready.load(Ordering::Acquire) {
             *lock(&session.status.failure) = Some("No safe live TS pieces arrived.".into());
+            session.pieces_ready.notify_all();
             return true;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -705,6 +712,7 @@ pub(super) fn run(relay: &Relay, session: &Session) -> bool {
             parsed = parse(&text, &session.upstream);
             if !eligible(&parsed) {
                 *lock(&session.status.failure) = Some("The stream's media format changed.".into());
+                session.pieces_ready.notify_all();
                 return true;
             }
         }
@@ -884,6 +892,7 @@ mod tests {
                 playlist: Mutex::new(Playlist::default()),
                 status: Arc::default(),
                 pieces: Mutex::new(Some(pieces)),
+                pieces_ready: Condvar::new(),
                 allow_parts: true,
             }),
         );
