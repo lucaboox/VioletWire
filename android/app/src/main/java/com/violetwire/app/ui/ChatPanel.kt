@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -176,7 +177,7 @@ class ChatController(
     var assets by mutableStateOf(ChatAssets())
     val messages = mutableStateListOf<ChatEntry>()
     var nextSeq by mutableLongStateOf(1L)
-    var draft by mutableStateOf("")
+    var draft by mutableStateOf(TextFieldValue(""))
     var sendError by mutableStateOf<String?>(null)
     var sending by mutableStateOf(false)
     var emotePickerOpen by mutableStateOf(false)
@@ -285,12 +286,12 @@ fun ChatPanel(
     val messages = controller.messages
     val nextSeq = controller.nextSeq
     var draft by remember(controller) {
-        object : MutableState<String> {
-            override var value: String
+        object : MutableState<TextFieldValue> {
+            override var value: TextFieldValue
                 get() = controller.draft
                 set(v) { controller.draft = v }
             override fun component1() = value
-            override fun component2(): (String) -> Unit = { value = it }
+            override fun component2(): (TextFieldValue) -> Unit = { value = it }
         }
     }
     var sendError by remember(controller) {
@@ -407,9 +408,9 @@ fun ChatPanel(
 
     fun sendCurrent() {
         val s = session ?: return
-        if (sending || draft.isBlank() || roomId.isEmpty()) return
-        val textToSend = draft.trim()
-        draft = ""
+        if (sending || draft.text.isBlank() || roomId.isEmpty()) return
+        val textToSend = draft.text.trim()
+        draft = TextFieldValue("")
         sendError = null
         sending = true
         scope.launch {
@@ -420,7 +421,7 @@ fun ChatPanel(
                 message = textToSend,
             ).onFailure { err ->
                 sendError = err.message
-                draft = textToSend
+                draft = TextFieldValue(textToSend, selection = TextRange(textToSend.length))
             }
             sending = false
         }
@@ -695,8 +696,18 @@ fun ChatPanel(
                                                         .background(pickerTile)
                                                         .combinedClickable(
                                                             onClick = {
-                                                                val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
-                                                                draft = "$draft$prefix${emote.code} "
+                                                                val curText = draft.text
+                                                                val pos = draft.selection.end.coerceIn(0, curText.length)
+                                                                val before = curText.substring(0, pos)
+                                                                val after = curText.substring(pos)
+                                                                val prefix = if (before.isEmpty() || before.endsWith(" ")) "" else " "
+                                                                val suffix = if (after.startsWith(" ")) "" else " "
+                                                                val inserted = "$prefix${emote.code}$suffix"
+                                                                val nextText = before + inserted + after
+                                                                draft = TextFieldValue(
+                                                                    text = nextText,
+                                                                    selection = TextRange(before.length + inserted.length),
+                                                                )
                                                             },
                                                             onLongClick = {
                                                                 val next = if (starred) {
@@ -922,8 +933,8 @@ fun ChatPanel(
 
                 // Inline-emote BasicTextField (renders typed emotes as images over em-space slots)
                 var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-                val (_, inlineSpans) = remember(draft, assets.emotes) {
-                    buildComposerTransform(draft, assets.emotes)
+                val (_, inlineSpans) = remember(draft.text, assets.emotes) {
+                    buildComposerTransform(draft.text, assets.emotes)
                 }
                 val visualTransform = remember(assets.emotes) {
                     VisualTransformation { text -> buildComposerTransform(text.text, assets.emotes).first }
@@ -938,7 +949,7 @@ fun ChatPanel(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (draft.isEmpty()) {
+                    if (draft.text.isEmpty()) {
                         Text("Send a message…", fontSize = 13.5.sp, color = VwColors.TextDim)
                     }
                     BasicTextField(
@@ -997,14 +1008,14 @@ fun ChatPanel(
                 }
 
                 IconButton(
-                    enabled = !sending && draft.isNotBlank(),
+                    enabled = !sending && draft.text.isNotBlank(),
                     onClick = { sendCurrent() },
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send",
-                        tint = if (draft.isNotBlank()) VwColors.Violet else VwColors.TextDim,
+                        tint = if (draft.text.isNotBlank()) VwColors.Violet else VwColors.TextDim,
                     )
                 }
             }
@@ -1239,14 +1250,17 @@ private fun ProviderRailIcon(provider: String, platform: String) {
 /**
  * Treats known emote tokens as atomic characters on single-character backspace:
  * backspacing into an emote (or into the trailing space right after a freshly
- * inserted emote at the end) removes the whole emote in one tap.
+ * inserted emote at the end) removes the whole emote in one tap and places the
+ * cursor cleanly where the emote was.
  */
 private fun applyAtomicEmoteDelete(
-    oldText: String,
-    newText: String,
+    oldValue: TextFieldValue,
+    newValue: TextFieldValue,
     emotes: Map<String, String>,
-): String {
-    if (emotes.isEmpty() || newText.length != oldText.length - 1) return newText
+): TextFieldValue {
+    val oldText = oldValue.text
+    val newText = newValue.text
+    if (emotes.isEmpty() || newText.length != oldText.length - 1) return newValue
     var delIdx = oldText.lastIndex
     for (i in newText.indices) {
         if (oldText[i] != newText[i]) {
@@ -1271,14 +1285,16 @@ private fun applyAtomicEmoteDelete(
                 } else {
                     end
                 }
-                return oldText.removeRange(start, removeEnd)
+                val result = oldText.removeRange(start, removeEnd)
+                return TextFieldValue(result, selection = TextRange(start.coerceIn(0, result.length)))
             }
             if (delIdx == end && delIdx == oldText.lastIndex && oldText[delIdx] == ' ') {
-                return oldText.removeRange(start, end + 1)
+                val result = oldText.removeRange(start, end + 1)
+                return TextFieldValue(result, selection = TextRange(start.coerceIn(0, result.length)))
             }
         }
     }
-    return newText
+    return newValue
 }
 
 private fun parseHexColor(hex: String): Color = runCatching {
