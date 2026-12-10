@@ -36,9 +36,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -720,6 +723,13 @@ private fun ChatOverlayBox(
     onPrefsChanged: (AppPrefs) -> Unit,
 ) {
     val density = LocalDensity.current
+    val latestPrefs by rememberUpdatedState(prefs)
+    val latestOnPrefsChanged by rememberUpdatedState(onPrefsChanged)
+
+    var chromeVisible by remember { mutableStateOf(false) }
+    var chromeTick by remember { mutableIntStateOf(0) }
+    var isDragging by remember { mutableStateOf(false) }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val areaW = maxWidth.value
         val areaH = maxHeight.value
@@ -732,22 +742,24 @@ private fun ChatOverlayBox(
         var widthDp by remember(prefs.chatOverlayWidthDp, areaW) {
             mutableFloatStateOf(prefs.chatOverlayWidthDp.coerceIn(minW, maxW))
         }
-        var heightDp by remember(prefs.chatOverlayHeightDp, areaH) {
+        var heightDp by remember(prefs.chatOverlayHeightDp, prefs.chatOverlayTopDp, areaH) {
             val defaultH = if (prefs.chatOverlayTopDp < 0f) (areaH - 72f).coerceIn(minH, maxH) else prefs.chatOverlayHeightDp
             mutableFloatStateOf(defaultH.coerceIn(minH, maxH))
         }
-        var leftDp by remember(prefs.chatOverlayLeftDp, areaW, widthDp) {
-            val initial = if (prefs.chatOverlayLeftDp < 0f) areaW - widthDp - 10f else prefs.chatOverlayLeftDp
-            mutableFloatStateOf(initial.coerceIn(margin, (areaW - widthDp - margin).coerceAtLeast(margin)))
+        var leftDp by remember(prefs.chatOverlayLeftDp, areaW) {
+            val w = prefs.chatOverlayWidthDp.coerceIn(minW, maxW)
+            val initial = if (prefs.chatOverlayLeftDp < 0f) areaW - w - 10f else prefs.chatOverlayLeftDp
+            mutableFloatStateOf(initial.coerceIn(margin, (areaW - w - margin).coerceAtLeast(margin)))
         }
-        var topDp by remember(prefs.chatOverlayTopDp, areaH, heightDp) {
+        var topDp by remember(prefs.chatOverlayTopDp, areaH) {
+            val h = (if (prefs.chatOverlayTopDp < 0f) areaH - 72f else prefs.chatOverlayHeightDp).coerceIn(minH, maxH)
             val initial = if (prefs.chatOverlayTopDp < 0f) 10f else prefs.chatOverlayTopDp
-            mutableFloatStateOf(initial.coerceIn(margin, (areaH - heightDp - margin).coerceAtLeast(margin)))
+            mutableFloatStateOf(initial.coerceIn(margin, (areaH - h - margin).coerceAtLeast(margin)))
         }
 
         val saveGeometry: () -> Unit = {
-            onPrefsChanged(
-                prefs.copy(
+            latestOnPrefsChanged(
+                latestPrefs.copy(
                     chatOverlayLeftDp = leftDp,
                     chatOverlayTopDp = topDp,
                     chatOverlayWidthDp = widthDp,
@@ -769,6 +781,18 @@ private fun ChatOverlayBox(
             topDp
         }
 
+        // Auto-hide the overlay chrome (border, top mover, composer) after 5s of idle.
+        LaunchedEffect(chromeVisible, chromeTick, isDragging, keyboardDp > 0f, chatController.emotePickerOpen) {
+            if (chromeVisible && !isDragging && keyboardDp == 0f && !chatController.emotePickerOpen) {
+                delay(5000)
+                chromeVisible = false
+            }
+        }
+
+        var moveBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var resizeCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val showChrome = chromeVisible || isDragging || keyboardDp > 0f || chatController.emotePickerOpen
+
         Box(
             modifier = Modifier
                 .offset {
@@ -780,81 +804,133 @@ private fun ChatOverlayBox(
                 .width(widthDp.dp)
                 .height(renderHeightDp.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                .then(
+                    if (showChrome) {
+                        Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top move bar + top-left corner resize handle (double-tap resets position)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(22.dp)
-                        .background(Color(0xFF0A0A0D).copy(alpha = (prefs.chatOverlayOpacity / 100f).coerceIn(0.35f, 1f)))
-                        .pointerInput(areaW, areaH) {
-                            detectDragGestures(
-                                onDragEnd = { saveGeometry() },
-                                onDragCancel = { saveGeometry() },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val dx = with(density) { dragAmount.x.toDp().value }
-                                val dy = with(density) { dragAmount.y.toDp().value }
-                                leftDp = (leftDp + dx).coerceIn(margin, (areaW - widthDp - margin).coerceAtLeast(margin))
-                                topDp = (topDp + dy).coerceIn(margin, (areaH - heightDp - margin).coerceAtLeast(margin))
-                            }
-                        },
-                ) {
-                    // Centered move pill
+                // Top move bar + top-left resize handle (shown on tap, auto-hides when idle)
+                if (chromeVisible || isDragging) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .width(44.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.35f)),
-                    )
-                    // Top-left resize corner handle
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(26.dp, 22.dp)
+                            .fillMaxWidth()
+                            .height(30.dp)
+                            .background(Color(0xFF0A0A0D).copy(alpha = (prefs.chatOverlayOpacity / 100f).coerceIn(0.55f, 1f)))
+                            .onGloballyPositioned { moveBarCoords = it }
                             .pointerInput(areaW, areaH) {
-                                detectTapGestures(
-                                    onDoubleTap = {
-                                        onPrefsChanged(
-                                            prefs.copy(
-                                                chatOverlayLeftDp = -1f,
-                                                chatOverlayTopDp = -1f,
-                                                chatOverlayWidthDp = 300f,
-                                                chatOverlayHeightDp = 360f,
-                                            ),
-                                        )
-                                    },
-                                )
-                            }
-                            .pointerInput(areaW, areaH) {
+                                var lastRoot: Offset? = null
                                 detectDragGestures(
-                                    onDragEnd = { saveGeometry() },
-                                    onDragCancel = { saveGeometry() },
-                                ) { change, dragAmount ->
+                                    onDragStart = { startOffset ->
+                                        isDragging = true
+                                        chromeTick++
+                                        lastRoot = moveBarCoords?.localToRoot(startOffset)
+                                    },
+                                    onDragEnd = {
+                                        isDragging = false
+                                        lastRoot = null
+                                        saveGeometry()
+                                    },
+                                    onDragCancel = {
+                                        isDragging = false
+                                        lastRoot = null
+                                        saveGeometry()
+                                    },
+                                ) { change, _ ->
                                     change.consume()
-                                    val dx = with(density) { dragAmount.x.toDp().value }
-                                    val dy = with(density) { dragAmount.y.toDp().value }
-                                    val rightEdge = leftDp + widthDp
-                                    val bottomEdge = topDp + heightDp
-                                    val newW = (widthDp - dx).coerceIn(minW, maxW)
-                                    val newH = (heightDp - dy).coerceIn(minH, maxH)
-                                    leftDp = (rightEdge - newW).coerceIn(margin, (areaW - newW - margin).coerceAtLeast(margin))
-                                    topDp = (bottomEdge - newH).coerceIn(margin, (areaH - newH - margin).coerceAtLeast(margin))
-                                    widthDp = newW
-                                    heightDp = newH
+                                    val coords = moveBarCoords ?: return@detectDragGestures
+                                    val curRoot = coords.localToRoot(change.position)
+                                    val prev = lastRoot
+                                    lastRoot = curRoot
+                                    if (prev != null) {
+                                        val dx = with(density) { (curRoot.x - prev.x).toDp().value }
+                                        val dy = with(density) { (curRoot.y - prev.y).toDp().value }
+                                        leftDp = (leftDp + dx).coerceIn(margin, (areaW - widthDp - margin).coerceAtLeast(margin))
+                                        topDp = (topDp + dy).coerceIn(margin, (areaH - heightDp - margin).coerceAtLeast(margin))
+                                    }
                                 }
                             },
-                        contentAlignment = Alignment.Center,
                     ) {
+                        // Top-left resize corner handle (drag to resize, double-tap to reset)
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .align(Alignment.CenterStart)
+                                .size(30.dp)
+                                .onGloballyPositioned { resizeCoords = it }
+                                .pointerInput(areaW, areaH) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            chromeTick++
+                                            latestOnPrefsChanged(
+                                                latestPrefs.copy(
+                                                    chatOverlayLeftDp = -1f,
+                                                    chatOverlayTopDp = -1f,
+                                                    chatOverlayWidthDp = 300f,
+                                                    chatOverlayHeightDp = 360f,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                                .pointerInput(areaW, areaH) {
+                                    var lastRoot: Offset? = null
+                                    detectDragGestures(
+                                        onDragStart = { startOffset ->
+                                            isDragging = true
+                                            chromeTick++
+                                            lastRoot = resizeCoords?.localToRoot(startOffset)
+                                        },
+                                        onDragEnd = {
+                                            isDragging = false
+                                            lastRoot = null
+                                            saveGeometry()
+                                        },
+                                        onDragCancel = {
+                                            isDragging = false
+                                            lastRoot = null
+                                            saveGeometry()
+                                        },
+                                    ) { change, _ ->
+                                        change.consume()
+                                        val coords = resizeCoords ?: return@detectDragGestures
+                                        val curRoot = coords.localToRoot(change.position)
+                                        val prev = lastRoot
+                                        lastRoot = curRoot
+                                        if (prev != null) {
+                                            val dx = with(density) { (curRoot.x - prev.x).toDp().value }
+                                            val dy = with(density) { (curRoot.y - prev.y).toDp().value }
+                                            val rightEdge = leftDp + widthDp
+                                            val bottomEdge = topDp + heightDp
+                                            val newW = (widthDp - dx).coerceIn(minW, maxW)
+                                            val newH = (heightDp - dy).coerceIn(minH, maxH)
+                                            leftDp = (rightEdge - newW).coerceIn(margin, (areaW - newW - margin).coerceAtLeast(margin))
+                                            topDp = (bottomEdge - newH).coerceIn(margin, (areaH - newH - margin).coerceAtLeast(margin))
+                                            widthDp = newW
+                                            heightDp = newH
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(VwColors.VioletHover.copy(alpha = 0.85f)),
+                            )
+                        }
+
+                        // Centered move pill
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .width(46.dp)
+                                .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(VwColors.VioletHover.copy(alpha = 0.75f)),
+                                .background(Color.White.copy(alpha = 0.4f)),
                         )
                     }
                 }
@@ -865,6 +941,11 @@ private fun ChatOverlayBox(
                     prefs = prefs,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     overlayMode = true,
+                    showComposer = chromeVisible || keyboardDp > 0f || chatController.emotePickerOpen,
+                    onOverlayTap = {
+                        chromeVisible = !chromeVisible
+                        chromeTick++
+                    },
                     onPrefsChanged = onPrefsChanged,
                 )
             }

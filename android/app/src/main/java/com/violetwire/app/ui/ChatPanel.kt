@@ -258,6 +258,8 @@ fun ChatPanel(
     prefs: AppPrefs,
     modifier: Modifier = Modifier,
     overlayMode: Boolean = false,
+    showComposer: Boolean = true,
+    onOverlayTap: (() -> Unit)? = null,
     onPrefsChanged: (AppPrefs) -> Unit = {},
 ) {
     val platform = controller.platform
@@ -464,7 +466,22 @@ fun ChatPanel(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(
+                    if (onOverlayTap != null) {
+                        Modifier.clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = onOverlayTap,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             if (messages.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -516,7 +533,7 @@ fun ChatPanel(
             )
         }
 
-        if (platform == "twitch" && session != null && roomId.isNotEmpty()) {
+        if (platform == "twitch" && session != null && roomId.isNotEmpty() && showComposer) {
             // Spacious popup Emote Picker (not constrained to the narrow chat column)
             // with desktop-style left provider rail + right section rail and clear icons.
             if (emotePickerOpen) {
