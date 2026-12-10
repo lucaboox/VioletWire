@@ -14,8 +14,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,8 +25,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,6 +41,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,10 +53,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import com.violetwire.app.R
 import com.violetwire.app.core.*
 import com.violetwire.app.ui.theme.VwColors
 import kotlinx.coroutines.delay
@@ -386,177 +395,310 @@ fun ChatPanel(
         }
 
         if (platform == "twitch" && session != null && roomId.isNotEmpty()) {
-            // Desktop-style categorized Emote Picker (provider tabs + side rail + sections)
+            // Spacious popup Emote Picker (not constrained to the narrow chat column)
+            // with desktop-style left provider rail + right section rail and clear icons.
             if (emotePickerOpen) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, VwColors.Border),
+                Dialog(
+                    onDismissRequest = { emotePickerOpen = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
                 ) {
-                    // Provider tabs row + search
-                    Row(
+                    Surface(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .fillMaxWidth(0.94f)
+                            .widthIn(max = 580.dp)
+                            .fillMaxHeight(0.72f)
+                            .heightIn(min = 360.dp, max = 580.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, VwColors.Border),
+                        tonalElevation = 8.dp,
                     ) {
-                        for (prov in availableProviders) {
-                            val selected = emoteQuery.isBlank() && activeProvider == prov
-                            Column(
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Header bar
+                            Row(
                                 modifier = Modifier
-                                    .clickable {
-                                        activeProvider = prov
-                                        emoteQuery = ""
-                                        scope.launch { pickerGridState.scrollToItem(0) }
-                                    }
-                                    .padding(vertical = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = prov,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) VwColors.VioletHover else VwColors.TextDim,
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Box(
-                                    Modifier
-                                        .width(34.dp)
-                                        .height(2.dp)
-                                        .background(if (selected) VwColors.VioletHover else Color.Transparent),
-                                )
-                            }
-                        }
-                    }
-
-                    // Search box
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.background)
-                            .border(1.dp, VwColors.Border, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    ) {
-                        if (emoteQuery.isEmpty()) {
-                            Text("Search all emotes…", fontSize = 12.sp, color = VwColors.TextDim)
-                        }
-                        BasicTextField(
-                            value = emoteQuery,
-                            onValueChange = { emoteQuery = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = VwColors.Text, fontSize = 12.5.sp),
-                            cursorBrush = SolidColor(VwColors.VioletHover),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    // Side rail + categorized emote grid
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        // Left side rail for quick section jump (Channel / Global)
-                        if (visibleSections.size > 1 && emoteQuery.isBlank()) {
-                            Column(
-                                modifier = Modifier
-                                    .width(40.dp)
-                                    .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.background)
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                var runningIndex = 0
-                                for (sec in visibleSections) {
-                                    val targetIdx = runningIndex
-                                    runningIndex += 1 + sec.emotes.size
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch { pickerGridState.animateScrollToItem(targetIdx) }
-                                        },
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (sec.label.contains("Global", ignoreCase = true)) {
-                                                Icons.Default.Public
-                                            } else {
-                                                Icons.Default.Tv
-                                            },
-                                            contentDescription = sec.label,
-                                            tint = VwColors.TextSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.EmojiEmotions,
+                                        contentDescription = null,
+                                        tint = VwColors.VioletHover,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (emoteQuery.isBlank()) "Emotes · $activeProvider" else "Search Emotes",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VwColors.Text,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { emotePickerOpen = false },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Close emote picker",
+                                        tint = VwColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
-                        }
 
-                        if (visibleSections.isEmpty()) {
-                            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    if (assets.emotes.isEmpty()) "Loading emotes…" else "No matching emotes",
-                                    color = VwColors.TextDim,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                        } else {
-                            LazyVerticalGrid(
-                                state = pickerGridState,
-                                columns = GridCells.Adaptive(minSize = 54.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            HorizontalDivider(color = VwColors.Border)
+
+                            // Main body: Left Provider Sidebar | Center Emote Grid | Right Section Rail
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                             ) {
-                                for (sec in visibleSections) {
-                                    item(
-                                        key = "hdr:${sec.provider}:${sec.label}",
-                                        span = { GridItemSpan(maxLineSpan) },
-                                    ) {
-                                        Text(
-                                            text = "${sec.label} (${sec.emotes.size})",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = VwColors.TextDim,
-                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                                        )
-                                    }
-                                    items(
-                                        sec.emotes,
-                                        key = { "${sec.provider}:${sec.label}:${it.code}" },
-                                    ) { emote ->
+                                // Left sidebar: Provider tabs with icons (scrollable so nothing clips)
+                                Column(
+                                    modifier = Modifier
+                                        .width(58.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    for (prov in availableProviders) {
+                                        val selected = emoteQuery.isBlank() && activeProvider == prov
                                         Column(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (selected) VwColors.Primary.copy(alpha = 0.28f)
+                                                    else Color.Transparent,
+                                                )
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.dp,
+                                                    color = if (selected) VwColors.Violet else Color.Transparent,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                )
                                                 .clickable {
-                                                    val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
-                                                    draft = "$draft$prefix${emote.code} "
+                                                    activeProvider = prov
+                                                    emoteQuery = ""
+                                                    scope.launch { pickerGridState.scrollToItem(0) }
                                                 }
-                                                .padding(4.dp),
+                                                .padding(vertical = 7.dp, horizontal = 2.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
-                                            AsyncImage(
-                                                model = emote.url,
-                                                contentDescription = emote.code,
-                                                imageLoader = gifImageLoader,
-                                                modifier = Modifier.size(30.dp),
-                                            )
+                                            ProviderRailIcon(provider = prov, platform = platform)
                                             Text(
-                                                text = emote.code,
-                                                fontSize = 9.sp,
-                                                color = VwColors.TextDim,
+                                                text = if (prov == "Twitch" && platform == "kick") "Kick" else prov,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) VwColors.Text else VwColors.TextDim,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
+                                }
+
+                                VerticalDivider(color = VwColors.Border)
+
+                                // Center: Categorized Emote Grid
+                                if (visibleSections.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (assets.emotes.isEmpty()) "Loading emotes…" else "No matching emotes",
+                                            color = VwColors.TextDim,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                } else {
+                                    LazyVerticalGrid(
+                                        state = pickerGridState,
+                                        columns = GridCells.Adaptive(minSize = 66.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    ) {
+                                        for (sec in visibleSections) {
+                                            item(
+                                                key = "hdr:${sec.provider}:${sec.label}",
+                                                span = { GridItemSpan(maxLineSpan) },
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = sec.label.uppercase(),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = VwColors.TextSecondary,
+                                                    )
+                                                    Text(
+                                                        text = sec.emotes.size.toString(),
+                                                        fontSize = 10.5.sp,
+                                                        color = VwColors.TextDim,
+                                                    )
+                                                }
+                                            }
+                                            items(
+                                                sec.emotes,
+                                                key = { "${sec.provider}:${sec.label}:${it.code}" },
+                                            ) { emote ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                                        .clickable {
+                                                            val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
+                                                            draft = "$draft$prefix${emote.code} "
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    AsyncImage(
+                                                        model = emote.url,
+                                                        contentDescription = emote.code,
+                                                        imageLoader = gifImageLoader,
+                                                        modifier = Modifier.size(38.dp),
+                                                    )
+                                                    Text(
+                                                        text = emote.code,
+                                                        fontSize = 9.5.sp,
+                                                        color = VwColors.TextDim,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Right sidebar: Desktop-style section jump rail with icons (Channel / Global / Effects)
+                                if (visibleSections.size > 1 && emoteQuery.isBlank()) {
+                                    VerticalDivider(color = VwColors.Border)
+                                    Column(
+                                        modifier = Modifier
+                                            .width(48.dp)
+                                            .fillMaxHeight()
+                                            .background(MaterialTheme.colorScheme.background)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        var runningIndex = 0
+                                        for (sec in visibleSections) {
+                                            val targetIdx = runningIndex
+                                            runningIndex += 1 + sec.emotes.size
+                                            val isGlobal = sec.label.contains("Global", ignoreCase = true)
+                                            val isEffects = sec.label.contains("Effect", ignoreCase = true)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                                    .clickable {
+                                                        scope.launch { pickerGridState.animateScrollToItem(targetIdx) }
+                                                    }
+                                                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        isGlobal -> Icons.Default.Public
+                                                        isEffects -> Icons.Default.AutoAwesome
+                                                        else -> Icons.Default.Tv
+                                                    },
+                                                    contentDescription = sec.label,
+                                                    tint = VwColors.VioletHover,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        isGlobal -> "Global"
+                                                        isEffects -> "FX"
+                                                        else -> "Chan"
+                                                    },
+                                                    fontSize = 8.5.sp,
+                                                    color = VwColors.TextDim,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = VwColors.Border)
+
+                            // Bottom Search Bar (matches desktop layout)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .border(1.dp, VwColors.Border, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = VwColors.TextDim,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (emoteQuery.isEmpty()) {
+                                            Text("Search all emotes…", fontSize = 13.sp, color = VwColors.TextDim)
+                                        }
+                                        BasicTextField(
+                                            value = emoteQuery,
+                                            onValueChange = { emoteQuery = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = VwColors.Text, fontSize = 13.sp),
+                                            cursorBrush = SolidColor(VwColors.VioletHover),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    if (emoteQuery.isNotEmpty()) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Clear search",
+                                            tint = VwColors.TextDim,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { emoteQuery = "" },
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { emotePickerOpen = false }) {
+                                    Text("Done", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -849,6 +991,51 @@ private fun AnnotatedString.Builder.appendThirdPartyEmotes(
             append(word)
         }
         if (idx < words.lastIndex) append(" ")
+    }
+}
+
+@Composable
+private fun ProviderRailIcon(provider: String, platform: String) {
+    when (provider) {
+        "Twitch" -> Icon(
+            painter = painterResource(if (platform == "kick") R.drawable.ic_kick else R.drawable.ic_twitch),
+            contentDescription = provider,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(20.dp),
+        )
+        "7TV" -> Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF0EA5E9)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("7TV", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+        }
+        "BTTV" -> Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFFD50014)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("BT", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+        }
+        "FFZ" -> Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF6366F1)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("FFZ", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+        }
+        else -> Icon(
+            Icons.Default.EmojiEmotions,
+            contentDescription = provider,
+            tint = VwColors.VioletHover,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
