@@ -5,7 +5,7 @@
 <h1 align="center">VioletWire</h1>
 
 <p align="center">
-  Watch Twitch and Kick on Windows: low-latency playback, up to four streams at once, and chat with the emotes you actually use.
+  Watch Twitch and Kick on Windows, Linux, and Android: low-latency playback, multistream on desktop, foldable-ready layouts on Android, and chat with the emotes you actually use.
 </p>
 
 <p align="center">
@@ -13,9 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucaboox/VioletWire/releases"><img alt="Release" src="https://img.shields.io/github/v/release/lucaboox/VioletWire?color=8b5cf6" /></a>
-  <a href="https://github.com/lucaboox/VioletWire/actions/workflows/release.yml"><img alt="Release build" src="https://github.com/lucaboox/VioletWire/actions/workflows/release.yml/badge.svg" /></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-2563eb" />
+  <a href="https://github.com/lucaboox/VioletWire/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/lucaboox/VioletWire?color=8b5cf6" /></a>
+  <a href="https://github.com/lucaboox/VioletWire/actions/workflows/release-rust.yml"><img alt="Release build" src="https://github.com/lucaboox/VioletWire/actions/workflows/release-rust.yml/badge.svg" /></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android-2563eb" />
   <img alt="Status" src="https://img.shields.io/badge/status-alpha-a855f7" />
 </p>
 
@@ -29,10 +29,10 @@
 
 ## What is VioletWire?
 
-VioletWire is a desktop app for watching **Twitch and Kick** on Windows, built to
-feel like a real Windows app rather than a website in a window. Public streams
-work without an account; sign in to either service, or both, to get your
-followed channels and chat.
+VioletWire is a native **Twitch and Kick** client for **Windows**, **Linux**, and
+**Android**, built in Rust (`rust/app` + `rust/core`) and Kotlin / Jetpack Compose
+(`android/`). Public streams, browse, and search work without an account; sign in
+to get your followed channels and send chat messages.
 
 VioletWire is an independent project and is not affiliated with, endorsed by, or
 sponsored by Twitch, Kick, 7TV, FrankerFaceZ, BetterTTV, or Streamlink.
@@ -136,12 +136,15 @@ sponsored by Twitch, Kick, 7TV, FrankerFaceZ, BetterTTV, or Streamlink.
 
 ## Installation
 
-Download the newest installer from
-[GitHub Releases](https://github.com/lucaboox/VioletWire/releases), or from
-[violetwire.lucaboox.win](https://violetwire.lucaboox.win).
+Download the latest release for your platform from
+[GitHub Releases](https://github.com/lucaboox/VioletWire/releases/latest) or
+[violetwire.lucaboox.win](https://violetwire.lucaboox.win):
 
-The alpha installer is currently unsigned, so Windows SmartScreen may show an
-unknown-publisher warning. Code signing is planned before a wider release.
+| Platform | Download | Notes |
+| --- | --- | --- |
+| **Windows (64-bit)** | `VioletWire-Rust-Setup-*-x64.exe` | Native Rust installer with Streamlink included. Currently unsigned, so SmartScreen may show an unknown-publisher warning. |
+| **Linux (x86_64)** | `VioletWire-x86_64.AppImage` | Mark executable (`chmod +x`) and run; Streamlink and FFmpeg are bundled. |
+| **Android (8.0+)** | `VioletWire-Android-*.apk` | `arm64-v8a` & `x86_64` APK with adaptive layouts for phones, tablets, and foldables. |
 
 ## Native player
 
@@ -175,6 +178,26 @@ Following a channel and buying a subscription open Twitch's own pages, since
 Twitch has no public API for either.
 
 ## Development
+
+### Desktop (Windows & Linux — Rust / GPUI)
+
+```powershell
+cd rust
+cargo run -p violetwire
+cargo test --workspace
+```
+
+### Android (Kotlin / Jetpack Compose + shared Rust core)
+
+Requires Android SDK, NDK, and Rust targets `aarch64-linux-android` and `x86_64-linux-android`:
+
+```powershell
+cd android
+.\build-rust.ps1 -Release
+.\gradlew.bat assembleRelease
+```
+
+### Legacy Electron app (archived)
 
 Requirements:
 

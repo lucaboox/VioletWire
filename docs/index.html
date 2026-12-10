@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VioletWire — a better way to watch Twitch and Kick on Windows</title>
+    <title>VioletWire — a better way to watch Twitch and Kick on Windows, Linux, and Android</title>
     <meta
       name="description"
-      content="VioletWire is a free Twitch and Kick app for Windows: low-latency playback, up to four streams at once, your followed channels from both, and chat with 7TV, FFZ, and BetterTTV emotes."
+      content="VioletWire is a free Twitch and Kick app for Windows, Linux, and Android: low-latency playback, multistream, your followed channels from both, and chat with 7TV, FFZ, and BetterTTV emotes."
     />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0a0a0e" />
@@ -23,7 +23,7 @@
     <meta property="og:title" content="VioletWire" />
     <meta
       property="og:description"
-      content="A better way to watch Twitch and Kick on Windows."
+      content="A better way to watch Twitch and Kick on Windows, Linux, and Android."
     />
     <meta property="og:url" content="https://violetwire.lucaboox.win/" />
     <meta
@@ -736,6 +736,12 @@
 
       /* ----------------------------- downloads ----------------------------- */
 
+      .download-list {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
       .download-card {
         display: grid;
         grid-template-columns: auto 1fr auto;
@@ -1070,21 +1076,21 @@
 
           <h1>VioletWire</h1>
 
-          <p class="tagline">A better way to watch Twitch and Kick on Windows.</p>
+          <p class="tagline">A better way to watch Twitch and Kick on Windows, Linux, and Android.</p>
 
           <p class="lede">
-            Your followed channels from both services in one place, streams
-            about three seconds behind live, up to four at once, and chat with
-            the emotes you actually use. A real Windows app, not a website in a
-            window.
+            Your followed channels from both services in one place, low-latency
+            playback, up to four streams at once on desktop, foldable-ready
+            layouts on Android, and chat with the emotes you actually use.
           </p>
 
           <div class="hero-actions">
-            <!-- Updated to the latest installer by the release API below;
+            <!-- Updated to the visitor's platform asset by the release API below;
                  this static release-page href is the safe fallback. -->
             <a
               class="btn btn-primary"
-              data-installer-download
+              id="heroDownload"
+              data-hero-download
               href="https://github.com/lucaboox/VioletWire/releases/latest"
             >
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1092,8 +1098,10 @@
                 <path d="m7 11 5 5 5-5" />
                 <path d="M5 21h14" />
               </svg>
-              Download for Windows
+              <span data-hero-download-label>Download for Windows</span>
             </a>
+
+            <a class="btn" href="#download">All platforms</a>
 
             <!-- LINK: GitHub repository -->
             <a class="btn" href="https://github.com/lucaboox/VioletWire">
@@ -1105,7 +1113,7 @@
           </div>
 
           <p class="hero-note">
-            Windows 10 and 11 · Free and open source ·
+            Windows · Linux · Android · Free and open source ·
             <!-- Pointed at the latest release's notes by the script below. -->
             <a data-release-notes href="https://github.com/lucaboox/VioletWire/releases/latest"
               ><span data-version-label>alpha</span></a
@@ -1226,11 +1234,12 @@
                   <path d="M8 21h8M12 18v3" />
                 </svg>
               </div>
-              <h3>Feels like Windows</h3>
+              <h3>Native on every screen</h3>
               <p>
-                A dark Windows 11-style interface with a true-black OLED option,
-                keyboard shortcuts throughout (press <kbd>?</kbd> to see them),
-                and updates that download themselves and ask before restarting.
+                Built natively in Rust for Windows and Linux, and in Kotlin +
+                Jetpack Compose for Android phones, tablets, and foldables — with
+                true-black OLED mode, chat overlays, and self-updating desktop
+                builds.
               </p>
             </article>
           </div>
@@ -1418,35 +1427,81 @@
             <span class="eyebrow">Download</span>
             <h2>Get VioletWire</h2>
             <p>
-              A standard Windows installer with everything included. VioletWire
-              is alpha software: it works, but expect the odd rough edge.
+              Available for Windows, Linux, and Android from the same release.
+              VioletWire is alpha software: it works, but expect the odd rough edge.
             </p>
           </div>
 
-          <div class="download-card">
-            <img src="assets/icon-256.png" alt="" width="62" height="62" />
-            <div>
-              <h3>
-                VioletWire for Windows
-                <span class="pill" data-version-label>alpha</span>
-              </h3>
-              <p>
-                Windows 10 or 11, 64-bit. Nothing else to install.
-              </p>
-              <p class="release-meta" data-release-meta aria-live="polite">
-                Checking the latest release...
-              </p>
+          <div class="download-list">
+            <div class="download-card">
+              <img src="assets/icon-256.png" alt="" width="62" height="62" />
+              <div>
+                <h3>
+                  VioletWire for Windows
+                  <span class="pill" data-version-label>alpha</span>
+                </h3>
+                <p>
+                  Windows 10 or 11, 64-bit native Rust installer. Streamlink included.
+                </p>
+                <p class="release-meta" data-release-meta="windows" aria-live="polite">
+                  Checking the latest release...
+                </p>
+              </div>
+              <a
+                class="btn btn-primary"
+                id="directDownload"
+                data-download="windows"
+                href="https://github.com/lucaboox/VioletWire/releases/latest"
+              >
+                Download .exe
+              </a>
             </div>
-            <!-- Updated from GitHub's latest-release API; this static href is
-                 the safe fallback when that request is unavailable. -->
-            <a
-              class="btn btn-primary"
-              id="directDownload"
-              data-installer-download
-              href="https://github.com/lucaboox/VioletWire/releases/latest"
-            >
-              Download installer
-            </a>
+
+            <div class="download-card">
+              <img src="assets/icon-256.png" alt="" width="62" height="62" />
+              <div>
+                <h3>
+                  VioletWire for Linux
+                  <span class="pill" data-version-label>alpha</span>
+                </h3>
+                <p>
+                  64-bit x86_64 AppImage with Streamlink and FFmpeg bundled. Mark executable and run.
+                </p>
+                <p class="release-meta" data-release-meta="linux" aria-live="polite">
+                  Checking the latest release...
+                </p>
+              </div>
+              <a
+                class="btn"
+                data-download="linux"
+                href="https://github.com/lucaboox/VioletWire/releases/latest"
+              >
+                Download AppImage
+              </a>
+            </div>
+
+            <div class="download-card">
+              <img src="assets/icon-256.png" alt="" width="62" height="62" />
+              <div>
+                <h3>
+                  VioletWire for Android
+                  <span class="pill" data-version-label>alpha</span>
+                </h3>
+                <p>
+                  Android 8.0+ APK (arm64-v8a &amp; x86_64). Adaptive layouts for phones, tablets, and foldables.
+                </p>
+                <p class="release-meta" data-release-meta="android" aria-live="polite">
+                  Checking the latest release...
+                </p>
+              </div>
+              <a
+                class="btn"
+                data-download="android"
+                href="https://github.com/lucaboox/VioletWire/releases/latest"
+              >
+                Download APK
+              </a>
+            </div>
           </div>
 
           <div class="download-links">
@@ -1489,10 +1544,10 @@
               </dd>
             </div>
             <div>
-              <dt>Mac or Linux?</dt>
+              <dt>Which platforms are supported?</dt>
               <dd>
-                Windows only for now. Other platforms may come later, but nobody
-                is working on them yet.
+                Windows 10/11 (64-bit), Linux (x86_64 AppImage), and Android 8.0+
+                (phones, tablets, and foldables). macOS and iOS are not built yet.
               </dd>
             </div>
           </dl>
@@ -1619,10 +1674,16 @@
       /* ================================================================= */
 
       const REPO_URL = `https://github.com/${GITHUB_USER}/${GITHUB_REPO}`;
-      const installerDownloads = document.querySelectorAll("[data-installer-download]");
       const releaseApiUrl = `https://api.github.com/repos/${GITHUB_USER}/${GITHUB_REPO}/releases/latest`;
-      const releaseCacheKey = "violetwire-latest-release";
+      const releaseCacheKey = "violetwire-latest-release-v2";
       const releaseCacheDurationMs = 30 * 60 * 1000;
+
+      const detectPlatform = () => {
+        const ua = navigator.userAgent || "";
+        if (/Android/i.test(ua)) return "android";
+        if (/Linux/i.test(ua) && !/Android/i.test(ua)) return "linux";
+        return "windows";
+      };
 
       const setReleaseLabels = (version) => {
         for (const el of document.querySelectorAll("[data-version-label]")) {
@@ -1630,8 +1691,8 @@
         }
       };
 
-      const setReleaseMeta = (text) => {
-        for (const el of document.querySelectorAll("[data-release-meta]")) {
+      const setPlatformMeta = (platform, text) => {
+        for (const el of document.querySelectorAll(`[data-release-meta="${platform}"]`)) {
           el.textContent = text;
         }
       };
@@ -1666,36 +1727,63 @@
 
       const applyLatestRelease = (release) => {
         if (!release || typeof release.tag_name !== "string") return;
-        const version = release.tag_name;
+        const version = release.tag_name.replace(/^rust-/i, "");
         setReleaseLabels(version);
 
-        const installer = Array.isArray(release.assets)
-          ? release.assets.find(
-              (asset) =>
-                typeof asset?.name === "string" &&
-                /^VioletWire-Setup-.*-x64\.exe$/i.test(asset.name) &&
-                typeof asset.browser_download_url === "string",
-            )
-          : null;
+        const assets = Array.isArray(release.assets) ? release.assets : [];
+        const findAsset = (pattern) =>
+          assets.find(
+            (asset) =>
+              typeof asset?.name === "string" &&
+              pattern.test(asset.name) &&
+              typeof asset.browser_download_url === "string",
+          ) || null;
 
-        if (installer) {
-          for (const download of installerDownloads) {
-            download.href = installer.browser_download_url;
-            download.setAttribute(
-            "aria-label",
-            `Download VioletWire ${version} installer for Windows`,
+        const platformAssets = {
+          windows: {
+            asset: findAsset(/^VioletWire-(?:Rust-)?Setup-.*-x64\.exe$/i),
+            heroLabel: "Download for Windows",
+            aria: `Download VioletWire ${version} installer for Windows`,
+          },
+          linux: {
+            asset: findAsset(/^VioletWire-.*\.AppImage$/i),
+            heroLabel: "Download for Linux",
+            aria: `Download VioletWire ${version} AppImage for Linux`,
+          },
+          android: {
+            asset: findAsset(/^VioletWire-Android-.*\.apk$/i),
+            heroLabel: "Download for Android",
+            aria: `Download VioletWire ${version} APK for Android`,
+          },
+        };
+
+        const released = formatDate(release.published_at);
+        for (const [platform, info] of Object.entries(platformAssets)) {
+          const size = formatSize(Number(info.asset?.size));
+          setPlatformMeta(
+            platform,
+            [released && `Released ${released}`, size].filter(Boolean).join(" · ") ||
+              "Available now on GitHub",
           );
+          if (info.asset) {
+            for (const link of document.querySelectorAll(`[data-download="${platform}"]`)) {
+              link.href = info.asset.browser_download_url;
+              link.setAttribute("aria-label", info.aria);
+            }
           }
         }
 
-        // The release's own download count reads as "0 downloads" for the
-        // first hours after every release, so say when it came out instead.
-        const released = formatDate(release.published_at);
-        const size = formatSize(Number(installer?.size));
-        setReleaseMeta(
-          [released && `Released ${released}`, size].filter(Boolean).join(" · ") ||
-            "Available now on GitHub",
-        );
+        const visitor = detectPlatform();
+        const chosen = platformAssets[visitor]?.asset ? visitor : "windows";
+        const heroBtn = document.querySelector("[data-hero-download]");
+        const heroLabel = document.querySelector("[data-hero-download-label]");
+        if (heroBtn && platformAssets[chosen]?.asset) {
+          heroBtn.href = platformAssets[chosen].asset.browser_download_url;
+          heroBtn.setAttribute("aria-label", platformAssets[chosen].aria);
+        }
+        if (heroLabel && platformAssets[chosen]) {
+          heroLabel.textContent = platformAssets[chosen].heroLabel;
+        }
 
         if (typeof release.html_url === "string" && release.html_url.startsWith(`${REPO_URL}/releases/`)) {
           for (const link of document.querySelectorAll("[data-release-notes]")) {
@@ -1722,7 +1810,9 @@
           applyLatestRelease(release);
         } catch {
           setReleaseLabels("Latest alpha");
-          setReleaseMeta("Latest release on GitHub");
+          for (const p of ["windows", "linux", "android"]) {
+            setPlatformMeta(p, "Latest release on GitHub");
+          }
         }
       };
 
