@@ -1,9 +1,11 @@
 package com.violetwire.app.ui
 
 import android.os.Build
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -70,7 +73,17 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val MAX_MESSAGES = 350
-private val PROVIDER_ORDER = listOf("7TV", "Twitch", "BTTV", "FFZ")
+private val PROVIDER_ORDER = listOf("Favorites", "7TV", "Twitch", "FFZ", "BTTV", "Emoji")
+
+private val EMOJI_SECTIONS: List<EmoteCategory> = listOf(
+    EmoteCategory("Emoji", "Smileys", "😀", listOf("😀","😃","😄","😁","😆","😅","😂","🤣","😊","😇","🙂","😉","😍","🥰","😘","😋","😜","🤪","🤨","🧐","🤓","😎","🥳","😏","😒","😞","😔","😢","😭","😤","😠","😡","🤯","😳","🥵","🥶","😱","😨","🤔","🤭","🤫","🤥","😶","😐","😑","😬","🙄","😴","🤮","🤢","🤧","😷","🤒","🤕","🤑","🤠","😈","👻","💀","👽","🤖","🤡").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Gestures", "👍", listOf("👋","🤚","👌","✌️","🤞","🤟","🤘","🤙","👈","👉","👆","👇","👍","👎","✊","👊","🤛","🤜","👏","🙌","👐","🤲","🤝","🙏","💪","🫡","🫶").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Hearts", "❤️", listOf("❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💔","❣️","💕","💞","💓","💗","💖","💘","💝","🔥","✨","⭐","🌟","💫","💯","💢","💥","💤","💬","👀").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Animals", "🐱", listOf("🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🙈","🙉","🙊","🐔","🐧","🐦","🦆","🦅","🦉","🦇","🐺","🐴","🦄","🐝","🦋","🐢","🐍","🦖","🐙","🐬","🐳","🦈").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Food", "🍕", listOf("🍕","🍔","🍟","🌭","🍿","🥓","🥚","🧇","🥞","🍞","🥐","🥨","🧀","🍗","🍖","🌮","🌯","🍜","🍝","🍣","🍤","🍦","🍩","🍪","🎂","🍰","🧁","🍫","🍬","☕","🍵","🥤","🍺","🍻","🥂","🍷","🥃").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Gaming", "🎮", listOf("🎮","🕹️","🎲","♟️","🎯","🏆","🥇","🥈","🥉","⚽","🏀","🏈","⚾","🎾","🏐","🎱","🎳","🎸","🎹","🥁","🎤","🎧","🎬","🎨","🎭","🎪","🚀","✈️","🚗","🏎️","⛵").map { EmoteEntry(it, "emoji:$it") }),
+    EmoteCategory("Emoji", "Objects", "💡", listOf("💻","🖥️","⌨️","🖱️","📱","📷","🎥","📺","📻","⏰","🔋","💡","🔦","💰","💵","💎","🔧","🔨","⚙️","🔒","🔑","📦","🎁","🎈","🎉","🎊","📌","📎","📝","📚","🎵","🎶","🔔","📢").map { EmoteEntry(it, "emoji:$it") }),
+)
 
 data class ChatEntry(
     val seq: Long,
@@ -228,6 +241,7 @@ fun rememberChatController(
             platform = controller.platform,
             roomId = resolvedRoom,
             accessToken = session?.token?.accessToken.orEmpty(),
+            userId = session?.identity?.userId.orEmpty(),
             thirdParty = prefs.thirdPartyEmotes,
         )
     }
@@ -235,6 +249,7 @@ fun rememberChatController(
     return controller
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatPanel(
     controller: ChatController,
@@ -242,6 +257,7 @@ fun ChatPanel(
     prefs: AppPrefs,
     modifier: Modifier = Modifier,
     overlayMode: Boolean = false,
+    onPrefsChanged: (AppPrefs) -> Unit = {},
 ) {
     val platform = controller.platform
     val context = LocalContext.current
@@ -334,19 +350,32 @@ fun ChatPanel(
 
     val availableProviders = remember(assets.categories) {
         val present = assets.categories.map { it.provider }.toSet()
-        PROVIDER_ORDER.filter { it in present }.ifEmpty { PROVIDER_ORDER }
+        PROVIDER_ORDER.filter { it == "Favorites" || it == "Emoji" || it in present }
     }
     LaunchedEffect(availableProviders) {
         if (activeProvider !in availableProviders && availableProviders.isNotEmpty()) {
-            activeProvider = availableProviders.first()
+            activeProvider = availableProviders.firstOrNull { it != "Favorites" } ?: availableProviders.first()
         }
     }
 
-    val visibleSections = remember(assets.categories, activeProvider, emoteQuery) {
+    val favoriteSet = remember(prefs.favoriteEmotes) { prefs.favoriteEmotes.toSet() }
+    val allCategories = remember(assets.categories, favoriteSet, assets.emotes) {
+        val favEntries = prefs.favoriteEmotes.mapNotNull { code ->
+            val url = assets.emotes[code] ?: if (code.all { !it.isLetterOrDigit() }) "emoji:$code" else null
+            url?.let { EmoteEntry(code, it) }
+        }
+        val favCat = if (favEntries.isNotEmpty()) {
+            listOf(EmoteCategory("Favorites", "Favorites", null, favEntries))
+        } else {
+            emptyList()
+        }
+        favCat + assets.categories + EMOJI_SECTIONS
+    }
+
+    val visibleSections = remember(allCategories, activeProvider, emoteQuery) {
         val q = emoteQuery.trim()
         if (q.isNotEmpty()) {
-            // Search across every provider, just like desktop `picker_sections`.
-            assets.categories.mapNotNull { cat ->
+            allCategories.filter { it.provider != "Favorites" }.mapNotNull { cat ->
                 val matched = cat.emotes.filter { it.code.contains(q, ignoreCase = true) }
                 if (matched.isEmpty()) null else cat.copy(
                     label = "${cat.provider} · ${cat.label}",
@@ -354,7 +383,7 @@ fun ChatPanel(
                 )
             }
         } else {
-            assets.categories.filter { it.provider == activeProvider }
+            allCategories.filter { it.provider == activeProvider }
         }
     }
 
@@ -490,6 +519,12 @@ fun ChatPanel(
             // Spacious popup Emote Picker (not constrained to the narrow chat column)
             // with desktop-style left provider rail + right section rail and clear icons.
             if (emotePickerOpen) {
+                val pickerBg = Color(0xFF121216)
+                val pickerBar = Color(0xFF18181E)
+                val pickerRail = Color(0xFF0C0C10)
+                val pickerBorder = Color(0xFF2B2B33)
+                val pickerSelected = Color(0xFF282832)
+
                 Dialog(
                     onDismissRequest = { emotePickerOpen = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -498,40 +533,29 @@ fun ChatPanel(
                         modifier = Modifier
                             .fillMaxWidth(0.94f)
                             .widthIn(max = 580.dp)
-                            .fillMaxHeight(0.72f)
+                            .fillMaxHeight(0.74f)
                             .heightIn(min = 360.dp, max = 580.dp),
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, VwColors.Border),
-                        tonalElevation = 8.dp,
+                        color = pickerBg,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, pickerBorder),
+                        tonalElevation = 0.dp,
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            // Header bar
+                            // Neutral dark header bar
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(pickerBar)
                                     .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.EmojiEmotions,
-                                        contentDescription = null,
-                                        tint = VwColors.VioletHover,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = if (emoteQuery.isBlank()) "Emotes · $activeProvider" else "Search Emotes",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = VwColors.Text,
-                                    )
-                                }
+                                Text(
+                                    text = if (emoteQuery.isBlank()) "Emotes · $activeProvider" else "Search Emotes",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VwColors.Text,
+                                )
                                 IconButton(
                                     onClick = { emotePickerOpen = false },
                                     modifier = Modifier.size(34.dp),
@@ -545,7 +569,7 @@ fun ChatPanel(
                                 }
                             }
 
-                            HorizontalDivider(color = VwColors.Border)
+                            HorizontalDivider(color = pickerBorder)
 
                             // Main body: Left Provider Sidebar | Center Emote Grid | Right Section Rail
                             Row(
@@ -558,7 +582,7 @@ fun ChatPanel(
                                     modifier = Modifier
                                         .width(58.dp)
                                         .fillMaxHeight()
-                                        .background(MaterialTheme.colorScheme.background)
+                                        .background(pickerRail)
                                         .verticalScroll(rememberScrollState())
                                         .padding(vertical = 8.dp, horizontal = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -570,13 +594,10 @@ fun ChatPanel(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(
-                                                    if (selected) VwColors.Primary.copy(alpha = 0.28f)
-                                                    else Color.Transparent,
-                                                )
+                                                .background(if (selected) pickerSelected else Color.Transparent)
                                                 .border(
                                                     width = if (selected) 1.dp else 0.dp,
-                                                    color = if (selected) VwColors.Violet else Color.Transparent,
+                                                    color = if (selected) Color(0xFF454552) else Color.Transparent,
                                                     shape = RoundedCornerShape(10.dp),
                                                 )
                                                 .clickable {
@@ -590,7 +611,11 @@ fun ChatPanel(
                                         ) {
                                             ProviderRailIcon(provider = prov, platform = platform)
                                             Text(
-                                                text = if (prov == "Twitch" && platform == "kick") "Kick" else prov,
+                                                text = when {
+                                                    prov == "Twitch" && platform == "kick" -> "Kick"
+                                                    prov == "Favorites" -> "Favs"
+                                                    else -> prov
+                                                },
                                                 fontSize = 9.5.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (selected) VwColors.Text else VwColors.TextDim,
@@ -600,7 +625,7 @@ fun ChatPanel(
                                     }
                                 }
 
-                                VerticalDivider(color = VwColors.Border)
+                                VerticalDivider(color = pickerBorder)
 
                                 // Center: Categorized Emote Grid
                                 if (visibleSections.isEmpty()) {
@@ -609,17 +634,21 @@ fun ChatPanel(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            if (assets.emotes.isEmpty()) "Loading emotes…" else "No matching emotes",
+                                            when {
+                                                activeProvider == "Favorites" -> "Long-press any emote to favorite it"
+                                                assets.emotes.isEmpty() -> "Loading emotes…"
+                                                else -> "No matching emotes"
+                                            },
                                             color = VwColors.TextDim,
-                                            fontSize = 13.sp,
+                                            fontSize = 12.5.sp,
                                         )
                                     }
                                 } else {
                                     LazyVerticalGrid(
                                         state = pickerGridState,
-                                        columns = GridCells.Adaptive(minSize = 66.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        columns = GridCells.Adaptive(minSize = 62.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     ) {
@@ -633,6 +662,13 @@ fun ChatPanel(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                                                 ) {
+                                                    if (sec.avatarUrl != null && sec.avatarUrl.startsWith("https://")) {
+                                                        AsyncImage(
+                                                            model = sec.avatarUrl,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp).clip(CircleShape),
+                                                        )
+                                                    }
                                                     Text(
                                                         text = sec.label.uppercase(),
                                                         fontSize = 11.sp,
@@ -650,101 +686,149 @@ fun ChatPanel(
                                                 sec.emotes,
                                                 key = { "${sec.provider}:${sec.label}:${it.code}" },
                                             ) { emote ->
-                                                Column(
+                                                val isEmoji = emote.url.startsWith("emoji:")
+                                                val starred = emote.code in favoriteSet
+                                                Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                                        .clickable {
-                                                            val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
-                                                            draft = "$draft$prefix${emote.code} "
-                                                        }
+                                                        .background(Color(0xFF1A1A20))
+                                                        .combinedClickable(
+                                                            onClick = {
+                                                                val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
+                                                                draft = "$draft$prefix${emote.code} "
+                                                            },
+                                                            onLongClick = {
+                                                                val next = if (starred) {
+                                                                    prefs.favoriteEmotes - emote.code
+                                                                } else {
+                                                                    prefs.favoriteEmotes + emote.code
+                                                                }
+                                                                onPrefsChanged(prefs.copy(favoriteEmotes = next))
+                                                            },
+                                                        )
                                                         .padding(horizontal = 4.dp, vertical = 6.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                                 ) {
-                                                    AsyncImage(
-                                                        model = emote.url,
-                                                        contentDescription = emote.code,
-                                                        imageLoader = gifImageLoader,
-                                                        modifier = Modifier.size(38.dp),
-                                                    )
-                                                    Text(
-                                                        text = emote.code,
-                                                        fontSize = 9.5.sp,
-                                                        color = VwColors.TextDim,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    Column(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        if (isEmoji) {
+                                                            Text(
+                                                                text = emote.code,
+                                                                fontSize = 26.sp,
+                                                            )
+                                                        } else {
+                                                            AsyncImage(
+                                                                model = emote.url,
+                                                                contentDescription = emote.code,
+                                                                imageLoader = gifImageLoader,
+                                                                modifier = Modifier.size(36.dp),
+                                                            )
+                                                            Text(
+                                                                text = emote.code,
+                                                                fontSize = 9.5.sp,
+                                                                color = VwColors.TextDim,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    if (starred) {
+                                                        Icon(
+                                                            Icons.Default.Star,
+                                                            contentDescription = "Favorited",
+                                                            tint = Color(0xFFFACC15),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .size(11.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
 
-                                // Right sidebar: Desktop-style section jump rail with icons (Channel / Global / Effects)
+                                // Right sidebar: Desktop-style section jump rail (broadcaster profile picture, Globe, emoji glyph, etc.)
                                 if (visibleSections.size > 1 && emoteQuery.isBlank()) {
-                                    VerticalDivider(color = VwColors.Border)
+                                    VerticalDivider(color = pickerBorder)
                                     Column(
                                         modifier = Modifier
-                                            .width(48.dp)
+                                            .width(46.dp)
                                             .fillMaxHeight()
-                                            .background(MaterialTheme.colorScheme.background)
+                                            .background(pickerRail)
                                             .verticalScroll(rememberScrollState())
                                             .padding(vertical = 8.dp, horizontal = 4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         var runningIndex = 0
                                         for (sec in visibleSections) {
                                             val targetIdx = runningIndex
                                             runningIndex += 1 + sec.emotes.size
-                                            val isGlobal = sec.label.contains("Global", ignoreCase = true)
+                                            val isGlobal = sec.label.equals("Global", ignoreCase = true)
                                             val isEffects = sec.label.contains("Effect", ignoreCase = true)
-                                            Column(
+                                            val isEmojiGlyph = sec.provider == "Emoji" && !sec.avatarUrl.isNullOrEmpty()
+                                            Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
+                                                    .size(34.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                                    .background(Color(0xFF1A1A20))
                                                     .clickable {
                                                         scope.launch { pickerGridState.animateScrollToItem(targetIdx) }
-                                                    }
-                                                    .padding(vertical = 6.dp, horizontal = 2.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    },
+                                                contentAlignment = Alignment.Center,
                                             ) {
-                                                Icon(
-                                                    imageVector = when {
-                                                        isGlobal -> Icons.Default.Public
-                                                        isEffects -> Icons.Default.AutoAwesome
-                                                        else -> Icons.Default.Tv
-                                                    },
-                                                    contentDescription = sec.label,
-                                                    tint = VwColors.VioletHover,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Text(
-                                                    text = when {
-                                                        isGlobal -> "Global"
-                                                        isEffects -> "FX"
-                                                        else -> "Chan"
-                                                    },
-                                                    fontSize = 8.5.sp,
-                                                    color = VwColors.TextDim,
-                                                    maxLines = 1,
-                                                )
+                                                when {
+                                                    sec.avatarUrl != null && sec.avatarUrl.startsWith("https://") -> {
+                                                        AsyncImage(
+                                                            model = sec.avatarUrl,
+                                                            contentDescription = sec.label,
+                                                            modifier = Modifier.size(26.dp).clip(CircleShape),
+                                                        )
+                                                    }
+                                                    isEmojiGlyph -> {
+                                                        Text(sec.avatarUrl!!, fontSize = 18.sp)
+                                                    }
+                                                    isGlobal -> {
+                                                        Icon(
+                                                            Icons.Default.Public,
+                                                            contentDescription = sec.label,
+                                                            tint = VwColors.TextSecondary,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                    isEffects -> {
+                                                        Icon(
+                                                            Icons.Default.AutoAwesome,
+                                                            contentDescription = sec.label,
+                                                            tint = VwColors.TextSecondary,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        Text(
+                                                            text = sec.label.take(1).uppercase(),
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = VwColors.Text,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            HorizontalDivider(color = VwColors.Border)
+                            HorizontalDivider(color = pickerBorder)
 
                             // Bottom Search Bar (matches desktop layout)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(pickerBar)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -753,8 +837,8 @@ fun ChatPanel(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.background)
-                                        .border(1.dp, VwColors.Border, RoundedCornerShape(8.dp))
+                                        .background(pickerRail)
+                                        .border(1.dp, pickerBorder, RoundedCornerShape(8.dp))
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -774,7 +858,7 @@ fun ChatPanel(
                                             onValueChange = { emoteQuery = it },
                                             singleLine = true,
                                             textStyle = TextStyle(color = VwColors.Text, fontSize = 13.sp),
-                                            cursorBrush = SolidColor(VwColors.VioletHover),
+                                            cursorBrush = SolidColor(VwColors.Text),
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
@@ -790,7 +874,7 @@ fun ChatPanel(
                                     }
                                 }
                                 TextButton(onClick = { emotePickerOpen = false }) {
-                                    Text("Done", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Done", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = VwColors.Text)
                                 }
                             }
                         }
@@ -1089,6 +1173,12 @@ private fun AnnotatedString.Builder.appendThirdPartyEmotes(
 @Composable
 private fun ProviderRailIcon(provider: String, platform: String) {
     when (provider) {
+        "Favorites" -> Icon(
+            Icons.Default.Star,
+            contentDescription = "Favorites",
+            tint = Color(0xFFFACC15),
+            modifier = Modifier.size(20.dp),
+        )
         "Twitch" -> Icon(
             painter = painterResource(if (platform == "kick") R.drawable.ic_kick else R.drawable.ic_twitch),
             contentDescription = provider,
@@ -1125,7 +1215,7 @@ private fun ProviderRailIcon(provider: String, platform: String) {
         else -> Icon(
             Icons.Default.EmojiEmotions,
             contentDescription = provider,
-            tint = VwColors.VioletHover,
+            tint = VwColors.TextSecondary,
             modifier = Modifier.size(20.dp),
         )
     }

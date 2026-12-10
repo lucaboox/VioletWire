@@ -61,6 +61,7 @@ data class AppPrefs(
     val chatOverlayTopDp: Float = -1f,
     val chatOverlayWidthDp: Float = 300f,
     val chatOverlayHeightDp: Float = 360f,
+    val favoriteEmotes: List<String> = emptyList(),
 )
 
 class AppStore(context: Context) {
@@ -115,6 +116,10 @@ class AppStore(context: Context) {
         chatOverlayTopDp = prefs.getFloat("chat_overlay_top_dp", -1f),
         chatOverlayWidthDp = prefs.getFloat("chat_overlay_width_dp", 300f).coerceIn(200f, 520f),
         chatOverlayHeightDp = prefs.getFloat("chat_overlay_height_dp", 360f).coerceIn(160f, 800f),
+        favoriteEmotes = prefs.getString("favorite_emotes", "")
+            .orEmpty()
+            .split("\n")
+            .filter { it.isNotBlank() },
     )
 
     fun savePrefs(value: AppPrefs) {
@@ -139,6 +144,7 @@ class AppStore(context: Context) {
             .putFloat("chat_overlay_top_dp", value.chatOverlayTopDp)
             .putFloat("chat_overlay_width_dp", value.chatOverlayWidthDp)
             .putFloat("chat_overlay_height_dp", value.chatOverlayHeightDp)
+            .putString("favorite_emotes", value.favoriteEmotes.joinToString("\n"))
             .apply()
     }
 }

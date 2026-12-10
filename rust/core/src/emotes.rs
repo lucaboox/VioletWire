@@ -15,8 +15,11 @@ pub struct EmoteEntry {
 pub struct EmoteCategory {
     /// `"7TV"`, `"Twitch"`, `"BTTV"`, `"FFZ"`, or `"Kick"`.
     pub provider: String,
-    /// `"Channel"` or `"Global"`.
+    /// Section title (e.g. broadcaster name, `"Channel"`, `"Global"`).
     pub label: String,
+    /// Optional broadcaster profile image URL for the side rail.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     pub emotes: Vec<EmoteEntry>,
 }
 
@@ -64,6 +67,7 @@ fn push_category(
     assets: &mut ChatAssets,
     provider: &str,
     label: &str,
+    avatar_url: Option<String>,
     mut list: Vec<EmoteEntry>,
 ) {
     if list.is_empty() {
@@ -77,19 +81,57 @@ fn push_category(
     assets.categories.push(EmoteCategory {
         provider: provider.to_owned(),
         label: label.to_owned(),
+        avatar_url,
         emotes: list,
     });
+}
+
+fn fetch_twitch_users(
+    agent: &ureq::Agent,
+    token: &str,
+    ids: &[String],
+) -> HashMap<String, (String, Option<String>)> {
+    let mut map = HashMap::new();
+    for chunk in ids.chunks(100) {
+        let query = chunk
+            .iter()
+            .map(|id| format!("id={id}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = format!("https://api.twitch.tv/helix/users?{query}");
+        if let Some(val) = fetch_helix_json(agent, token, &url)
+            && let Some(arr) = val["data"].as_array()
+        {
+            for u in arr {
+                let Some(id) = u["id"].as_str() else { continue };
+                let name = u["display_name"]
+                    .as_str()
+                    .or_else(|| u["login"].as_str())
+                    .unwrap_or("Channel")
+                    .to_owned();
+                let avatar = u["profile_image_url"]
+                    .as_str()
+                    .filter(|s| s.starts_with("https://"))
+                    .map(|s| s.replace("-300x300.", "-70x70."));
+                map.insert(id.to_owned(), (name, avatar));
+            }
+        }
+    }
+    map
 }
 
 pub fn load_twitch_assets(
     agent: &ureq::Agent,
     room_id: Option<&str>,
     token: Option<&str>,
+    user_id: Option<&str>,
     third_party: bool,
 ) -> ChatAssets {
     let mut assets = ChatAssets::default();
+    let mut room_avatar: Option<String> = None;
+    let mut room_name: Option<String> = None;
 
-    // 1. Twitch badges + Twitch channel & global emotes (when signed in).
+    // 1. Twitch badges + Twitch channel, user-subscribed, & global emotes (when signed in).
     if let Some(token) = token.filter(|t| !t.is_empty()) {
         load_twitch_badges(
             agent,
@@ -104,16 +146,90 @@ pub fn load_twitch_assets(
                 &format!("https://api.twitch.tv/helix/chat/badges?broadcaster_id={room}"),
                 &mut assets.badges,
             );
-            if let Some(val) = fetch_helix_json(
-                agent,
-                token,
-                &format!("https://api.twitch.tv/helix/chat/emotes?broadcaster_id={room}"),
-            ) {
-                push_category(&mut assets, "Twitch", "Channel", parse_twitch_emotes(&val));
+            let users = fetch_twitch_users(agent, token, &[room.to_owned()]);
+            if let Some((name, avatar)) = users.get(room) {
+                room_name = Some(name.clone());
+                room_avatar = avatar.clone();
             }
         }
-        if let Some(val) = fetch_helix_json(agent, token, "https://api.twitch.tv/helix/chat/emotes/global") {
-            push_category(&mut assets, "Twitch", "Global", parse_twitch_emotes(&val));
+
+        // Prefer `/helix/chat/emotes/user` when we have user_id so all subscribed/unlocked
+        // channel emote sets show up grouped by broadcaster (matching desktop).
+        let mut loaded_user_sets = false;
+        if let Some(uid) = user_id.filter(|u| !u.is_empty()) {
+            let mut url = format!("https://api.twitch.tv/helix/chat/emotes/user?user_id={uid}");
+            if let Some(room) = room_id.filter(|r| !r.is_empty()) {
+                url.push_str(&format!("&broadcaster_id={room}"));
+            }
+            if let Some(val) = fetch_helix_json(agent, token, &url)
+                && let Some(arr) = val["data"].as_array()
+            {
+                let mut by_owner: HashMap<String, Vec<EmoteEntry>> = HashMap::new();
+                for item in arr {
+                    let Some(code) = item["name"].as_str() else { continue };
+                    let Some(id) = item["id"].as_str() else { continue };
+                    let owner = item["owner_id"].as_str().unwrap_or("").to_owned();
+                    let owner_key = if owner == "0" || owner == "twitch" {
+                        String::new()
+                    } else {
+                        owner
+                    };
+                    let url = format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0");
+                    by_owner.entry(owner_key).or_default().push(EmoteEntry {
+                        code: code.to_owned(),
+                        url,
+                    });
+                }
+                if !by_owner.is_empty() {
+                    loaded_user_sets = true;
+                    let owner_ids: Vec<String> = by_owner
+                        .keys()
+                        .filter(|k| !k.is_empty())
+                        .cloned()
+                        .collect();
+                    let owner_meta = fetch_twitch_users(agent, token, &owner_ids);
+                    let current_room = room_id.unwrap_or("");
+                    let mut owners: Vec<String> = by_owner.keys().cloned().collect();
+                    owners.sort_by_key(|o| {
+                        (
+                            o.is_empty(),
+                            o.as_str() != current_room,
+                            owner_meta
+                                .get(o)
+                                .map(|(n, _)| n.to_ascii_lowercase())
+                                .unwrap_or_default(),
+                        )
+                    });
+                    for owner in owners {
+                        let list = by_owner.remove(&owner).unwrap_or_default();
+                        if owner.is_empty() {
+                            push_category(&mut assets, "Twitch", "Global", None, list);
+                        } else {
+                            let (label, avatar) = owner_meta
+                                .get(&owner)
+                                .cloned()
+                                .unwrap_or_else(|| ("Channel".to_owned(), None));
+                            push_category(&mut assets, "Twitch", &label, avatar, list);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !loaded_user_sets {
+            if let Some(room) = room_id.filter(|r| !r.is_empty())
+                && let Some(val) = fetch_helix_json(
+                    agent,
+                    token,
+                    &format!("https://api.twitch.tv/helix/chat/emotes?broadcaster_id={room}"),
+                )
+            {
+                let label = room_name.as_deref().unwrap_or("Channel");
+                push_category(&mut assets, "Twitch", label, room_avatar.clone(), parse_twitch_emotes(&val));
+            }
+            if let Some(val) = fetch_helix_json(agent, token, "https://api.twitch.tv/helix/chat/emotes/global") {
+                push_category(&mut assets, "Twitch", "Global", None, parse_twitch_emotes(&val));
+            }
         }
     }
 
@@ -121,36 +237,38 @@ pub fn load_twitch_assets(
         return assets;
     }
 
+    let chan_label = room_name.as_deref().unwrap_or("Channel");
+
     // 2. BetterTTV channel & global emotes.
     if let Some(room) = room_id.filter(|r| !r.is_empty())
         && let Some(val) = fetch_json(agent, &format!("https://api.betterttv.net/3/cached/users/twitch/{room}"))
     {
         let mut list = parse_bttv_list(&val["channelEmotes"]);
         list.extend(parse_bttv_list(&val["sharedEmotes"]));
-        push_category(&mut assets, "BTTV", "Channel", list);
+        push_category(&mut assets, "BTTV", chan_label, room_avatar.clone(), list);
     }
     if let Some(val) = fetch_json(agent, "https://api.betterttv.net/3/cached/emotes/global") {
-        push_category(&mut assets, "BTTV", "Global", parse_bttv_list(&val));
+        push_category(&mut assets, "BTTV", "Global", None, parse_bttv_list(&val));
     }
 
     // 3. FrankerFaceZ channel & global emotes.
     if let Some(room) = room_id.filter(|r| !r.is_empty())
         && let Some(val) = fetch_json(agent, &format!("https://api.frankerfacez.com/v1/room/id/{room}"))
     {
-        push_category(&mut assets, "FFZ", "Channel", parse_ffz_sets(&val["sets"]));
+        push_category(&mut assets, "FFZ", chan_label, room_avatar.clone(), parse_ffz_sets(&val["sets"]));
     }
     if let Some(val) = fetch_json(agent, "https://api.frankerfacez.com/v1/set/global") {
-        push_category(&mut assets, "FFZ", "Global", parse_ffz_sets(&val["sets"]));
+        push_category(&mut assets, "FFZ", "Global", None, parse_ffz_sets(&val["sets"]));
     }
 
     // 4. 7TV channel & global emotes (inserted last so 7TV takes inline priority).
     if let Some(room) = room_id.filter(|r| !r.is_empty())
         && let Some(val) = fetch_json(agent, &format!("https://7tv.io/v3/users/twitch/{room}"))
     {
-        push_category(&mut assets, "7TV", "Channel", parse_7tv_emotes(&val["emote_set"]["emotes"]));
+        push_category(&mut assets, "7TV", chan_label, room_avatar.clone(), parse_7tv_emotes(&val["emote_set"]["emotes"]));
     }
     if let Some(val) = fetch_json(agent, "https://7tv.io/v3/emote-sets/global") {
-        push_category(&mut assets, "7TV", "Global", parse_7tv_emotes(&val["emotes"]));
+        push_category(&mut assets, "7TV", "Global", None, parse_7tv_emotes(&val["emotes"]));
     }
 
     assets
@@ -164,10 +282,10 @@ pub fn load_kick_assets(agent: &ureq::Agent, kick_user_id: Option<&str>, third_p
     if let Some(uid) = kick_user_id.filter(|u| !u.is_empty())
         && let Some(val) = fetch_json(agent, &format!("https://7tv.io/v3/users/kick/{uid}"))
     {
-        push_category(&mut assets, "7TV", "Channel", parse_7tv_emotes(&val["emote_set"]["emotes"]));
+        push_category(&mut assets, "7TV", "Channel", None, parse_7tv_emotes(&val["emote_set"]["emotes"]));
     }
     if let Some(val) = fetch_json(agent, "https://7tv.io/v3/emote-sets/global") {
-        push_category(&mut assets, "7TV", "Global", parse_7tv_emotes(&val["emotes"]));
+        push_category(&mut assets, "7TV", "Global", None, parse_7tv_emotes(&val["emotes"]));
     }
     assets
 }

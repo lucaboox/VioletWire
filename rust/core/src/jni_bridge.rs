@@ -2,7 +2,7 @@
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::sys::{jboolean, jlong, jstring};
 use serde::Serialize;
 
 use crate::{auth, chat, emotes, helix, http_agent, kick, relay, twitch_playback, twitch_public};
@@ -340,12 +340,13 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_loadChatAssets(
     platform: JString,
     room_id: JString,
     access_token: JString,
+    user_id: JString,
     third_party: jboolean,
-    _unused: jint,
 ) -> jstring {
     let plat = get_str(&mut env, platform);
     let room = get_str(&mut env, room_id);
     let token = get_str(&mut env, access_token);
+    let uid = get_str(&mut env, user_id);
     let tp = third_party != 0;
     let agent = http_agent();
     let assets = if plat.eq_ignore_ascii_case("kick") {
@@ -355,6 +356,7 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_loadChatAssets(
             &agent,
             (!room.is_empty()).then_some(room.as_str()),
             (!token.is_empty()).then_some(token.as_str()),
+            (!uid.is_empty()).then_some(uid.as_str()),
             tp,
         )
     };

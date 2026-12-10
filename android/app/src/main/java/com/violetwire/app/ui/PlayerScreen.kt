@@ -375,94 +375,91 @@ fun PlayerScreen(
                 }
             }
 
-            // Custom VioletWire Live Overlay Controls
-            if (controlsVisible && !inPipMode && error == null && !isOffline) {
-                // Top-right fullscreen controls (Quality + Chat + Exit Fullscreen)
-                if (isFullscreen) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xAA000000))
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            // Custom VioletWire Live Overlay Controls (tap video to show, auto-hides)
+            // Also stays accessible on error/offline so Back/Settings remain reachable.
+            if (controlsVisible && !inPipMode) {
+                // Top gradient bar: Back + Quality icon (no text) + Streamer Name on left;
+                // Side/Bottom layout + Quick Settings on right.
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xD8000000), Color.Transparent),
+                            ),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            if (isFullscreen) onFullscreenChanged(false) else onBack()
+                        },
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    controlsInteractionTick++
-                                    qualitySheetOpen = true
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = "Quality", tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text(qualityLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        IconButton(
-                            onClick = {
-                                controlsInteractionTick++
-                                overlayChat = !overlayChat
-                                if (overlayChat) chatVisible = true
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Layers,
-                                contentDescription = "Toggle chat overlay",
-                                tint = if (overlayChat && chatVisible) VwColors.VioletHover else Color.White,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                controlsInteractionTick++
-                                chatVisible = !chatVisible
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Chat,
-                                contentDescription = "Toggle chat",
-                                tint = if (chatVisible) VwColors.VioletHover else Color.White,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                controlsInteractionTick++
-                                quickSettingsOpen = true
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Settings,
-                                contentDescription = "Quick settings",
-                                tint = Color.White,
-                            )
-                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            qualitySheetOpen = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = "Quality",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Text(
+                        text = displayName,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                    )
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            overlayChat = false
+                            sideOverride = !sideBySide
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ViewSidebar,
+                            contentDescription = "Switch side/bottom chat",
+                            tint = if (sideBySide && !overlayChat) VwColors.VioletHover else Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            quickSettingsOpen = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "Stream settings",
+                            tint = Color.White,
+                        )
                     }
                 }
 
-                // Center Play / Pause button
-                IconButton(
-                    onClick = { togglePlayPause() },
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x99000000)),
-                ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                        contentDescription = if (isPaused) "Play and return to live" else "Pause",
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
-
-                // Minimal bottom bar: Play/Pause, Mute, LIVE pill, Fullscreen
+                // Bottom gradient bar: LIVE + viewers on left; PiP, Overlay, Chat, Fullscreen (far right) on right.
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -475,51 +472,83 @@ fun PlayerScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { togglePlayPause() }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = if (isPaused) "Return to live" else "Pause",
-                            tint = Color.White,
-                        )
-                    }
-                    IconButton(onClick = { toggleMute() }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            tint = Color.White,
-                        )
-                    }
-
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 controlsInteractionTick++
-                                isPaused = false
                                 exoPlayer.seekToDefaultPosition()
                                 exoPlayer.playWhenReady = true
                                 exoPlayer.play()
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(
                             Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (isPaused) VwColors.TextDim else VwColors.LiveRed),
+                                .background(if (isOffline) Color(0xFF71717A) else VwColors.LiveRed),
                         )
                         Text(
-                            text = if (isPaused) "PAUSED · LIVE" else "LIVE",
-                            color = Color.White,
-                            fontSize = 11.sp,
+                            text = if (isOffline) "OFFLINE" else "LIVE",
+                            color = if (isOffline) Color(0xFFD4D4D8) else Color.White,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
+                        if (!isOffline && viewerCount != null) {
+                            Text(
+                                text = "· ${compactCount(viewerCount!!)} viewers",
+                                color = Color(0xFFE4E4E7),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.weight(1f))
 
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            onEnterPip()
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Picture-in-Picture",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            overlayChat = !overlayChat
+                            if (overlayChat) chatVisible = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Layers,
+                            contentDescription = "Toggle chat overlay",
+                            tint = if (overlayChat && chatVisible) VwColors.VioletHover else Color.White,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            chatVisible = !chatVisible
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "Toggle chat",
+                            tint = if (chatVisible) VwColors.VioletHover else Color.White,
+                        )
+                    }
                     IconButton(
                         onClick = {
                             controlsInteractionTick++
@@ -580,226 +609,68 @@ fun PlayerScreen(
 
     if (inPipMode) {
         videoBox(Modifier.fillMaxSize())
-    } else if (isFullscreen) {
-        if (chatVisible && sideBySide && !overlayChat) {
-            Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                val chatEl: @Composable () -> Unit = {
+    } else if (overlayChat) {
+        videoBox(Modifier.fillMaxSize())
+    } else if (sideBySide) {
+        Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            val chatEl: @Composable () -> Unit = {
+                if (chatVisible) {
                     ChatPanel(
                         controller = chatController,
                         session = session,
                         prefs = prefs,
                         modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
+                        onPrefsChanged = onPrefsChanged,
                     )
-                }
-                if (prefs.chatOnLeft) {
-                    chatEl()
-                    sideDragHandle()
-                    videoBox(Modifier.weight(1f).fillMaxHeight())
-                } else {
-                    videoBox(Modifier.weight(1f).fillMaxHeight())
-                    sideDragHandle()
-                    chatEl()
                 }
             }
-        } else {
-            videoBox(Modifier.fillMaxSize())
-        }
-    } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Player header bar with Quality button at top right alongside other controls
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = VwColors.Text)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (isOffline) Color(0xFF71717A) else VwColors.LiveRed),
-                        )
-                        Text(
-                            displayName,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = VwColors.Text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isOffline) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF3F3F46))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    "OFFLINE",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFD4D4D8),
-                                )
-                            }
-                        }
-                        Text(
-                            if (platform == "kick") "KICK" else "TWITCH",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (platform == "kick") VwColors.KickGreen else VwColors.TwitchPurple,
-                        )
-                    }
-                    val subParts = buildList {
-                        if (!isOffline && viewerCount != null) {
-                            add("${compactCount(viewerCount!!)} viewers")
-                        }
-                        if (prefs.showStreamStats && relayStatus.adsSkipped > 0) {
-                            add("${relayStatus.adsSkipped} ads filtered")
-                        }
-                    }
-                    if (subParts.isNotEmpty()) {
-                        Text(
-                            subParts.joinToString(" · "),
-                            fontSize = 11.sp,
-                            color = VwColors.TextDim,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                // Labeled Quality button right in the top-right controls
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { qualitySheetOpen = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Default.Tune, contentDescription = "Quality", tint = VwColors.Text, modifier = Modifier.size(15.dp))
-                    Text(qualityLabel, color = VwColors.Text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-                IconButton(
-                    onClick = {
-                        overlayChat = false
-                        sideOverride = !sideBySide
-                    },
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ViewSidebar,
-                        contentDescription = "Switch side/bottom chat",
-                        tint = if (sideBySide && !overlayChat) VwColors.VioletHover else VwColors.TextSecondary,
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        overlayChat = !overlayChat
-                        if (overlayChat) chatVisible = true
-                    },
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        Icons.Default.Layers,
-                        contentDescription = "Toggle chat overlay",
-                        tint = if (overlayChat && chatVisible) VwColors.VioletHover else VwColors.TextSecondary,
-                    )
-                }
-                IconButton(
-                    onClick = { chatVisible = !chatVisible },
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "Toggle chat",
-                        tint = if (chatVisible) VwColors.VioletHover else VwColors.TextDim,
-                    )
-                }
-                IconButton(
-                    onClick = { quickSettingsOpen = true },
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Stream settings", tint = VwColors.TextSecondary)
-                }
-                IconButton(
-                    onClick = onEnterPip,
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture-in-Picture", tint = VwColors.TextSecondary)
-                }
-            }
-
-            if (overlayChat) {
-                videoBox(Modifier.weight(1f).fillMaxWidth())
-            } else if (sideBySide) {
-                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val chatEl: @Composable () -> Unit = {
-                        if (chatVisible) {
-                            ChatPanel(
-                                controller = chatController,
-                                session = session,
-                                prefs = prefs,
-                                modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
-                            )
-                        }
-                    }
-                    if (prefs.chatOnLeft) {
-                        chatEl()
-                        if (chatVisible) sideDragHandle()
-                        videoBox(Modifier.weight(1f).fillMaxHeight())
-                    } else {
-                        videoBox(Modifier.weight(1f).fillMaxHeight())
-                        if (chatVisible) sideDragHandle()
-                        chatEl()
-                    }
-                }
+            if (prefs.chatOnLeft) {
+                chatEl()
+                if (chatVisible) sideDragHandle()
+                videoBox(Modifier.weight(1f).fillMaxHeight())
             } else {
-                if (chatVisible) {
-                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            videoBox(Modifier.fillMaxWidth().weight(portraitVideoWeight))
-                            // Horizontal drag bar to resize chat height in portrait/bottom mode
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(14.dp)
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .draggable(
-                                        orientation = Orientation.Vertical,
-                                        state = rememberDraggableState { deltaPx ->
-                                            portraitVideoWeight =
-                                                (portraitVideoWeight + deltaPx / totalHeightPx).coerceIn(0.22f, 0.72f)
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(40.dp)
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(VwColors.Border),
-                                )
-                            }
-                            ChatPanel(
-                                controller = chatController,
-                                session = session,
-                                prefs = prefs,
-                                modifier = Modifier.fillMaxWidth().weight(1f - portraitVideoWeight),
-                            )
-                        }
-                    }
-                } else {
-                    videoBox(Modifier.weight(1f).fillMaxWidth())
+                videoBox(Modifier.weight(1f).fillMaxHeight())
+                if (chatVisible) sideDragHandle()
+                chatEl()
+            }
+        }
+    } else if (isFullscreen || !chatVisible) {
+        videoBox(Modifier.fillMaxSize())
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            Column(modifier = Modifier.fillMaxSize()) {
+                videoBox(Modifier.fillMaxWidth().weight(portraitVideoWeight))
+                // Horizontal drag bar to resize chat height in portrait/bottom mode
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { deltaPx ->
+                                portraitVideoWeight =
+                                    (portraitVideoWeight + deltaPx / totalHeightPx).coerceIn(0.22f, 0.72f)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(VwColors.Border),
+                    )
                 }
+                ChatPanel(
+                    controller = chatController,
+                    session = session,
+                    prefs = prefs,
+                    modifier = Modifier.fillMaxWidth().weight(1f - portraitVideoWeight),
+                    onPrefsChanged = onPrefsChanged,
+                )
             }
         }
     }
@@ -999,6 +870,7 @@ private fun ChatOverlayBox(
                     prefs = prefs,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     overlayMode = true,
+                    onPrefsChanged = onPrefsChanged,
                 )
             }
         }

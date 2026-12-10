@@ -55,8 +55,8 @@ object NativeCore {
         platform: String,
         roomId: String,
         accessToken: String,
+        userId: String,
         thirdParty: Boolean,
-        unused: Int,
     ): String
 }
 
@@ -190,6 +190,7 @@ data class EmoteEntry(
 data class EmoteCategory(
     val provider: String,
     val label: String,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
     val emotes: List<EmoteEntry> = emptyList(),
 )
 
@@ -304,9 +305,10 @@ object VioletWireCore {
         platform: String,
         roomId: String,
         accessToken: String,
+        userId: String = "",
         thirdParty: Boolean,
     ): ChatAssets = withContext(Dispatchers.IO) {
-        unwrap<ChatAssets>(NativeCore.loadChatAssets(platform, roomId, accessToken, thirdParty, 0))
+        unwrap<ChatAssets>(NativeCore.loadChatAssets(platform, roomId, accessToken, userId, thirdParty))
             .getOrDefault(ChatAssets())
     }
 }
