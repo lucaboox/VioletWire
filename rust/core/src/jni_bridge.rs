@@ -281,6 +281,23 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_relayStatus(
     json_ok(&mut env, &status)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_channelViewers(
+    mut env: JNIEnv,
+    _class: JClass,
+    platform: JString,
+    channel: JString,
+) -> jstring {
+    let plat = get_str(&mut env, platform);
+    let ch = get_str(&mut env, channel);
+    let result = if plat.eq_ignore_ascii_case("kick") {
+        kick::channel(&kick::agent(), &ch).map(|info| info.live.then_some(info.viewer_count))
+    } else {
+        twitch_public::channel_viewers(&http_agent(), &ch)
+    };
+    respond(&mut env, result)
+}
+
 // ----- Live Chat & Third-Party Emotes --------------------------------------
 
 #[unsafe(no_mangle)]

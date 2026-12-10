@@ -92,11 +92,21 @@ fun PlayerScreen(
     var quickSettingsOpen by remember { mutableStateOf(false) }
     var chatVisible by remember { mutableStateOf(true) }
     var overlayChat by remember { mutableStateOf(false) }
-    var videoResolution by remember { mutableStateOf("") }
+    var viewerCount by remember(platform, channel) { mutableStateOf<Long?>(null) }
     var isPaused by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsInteractionTick by remember { mutableIntStateOf(0) }
+
+    // Hoist chat connection & messages above fullscreen/overlay/side-bottom branches
+    // so toggling fullscreen or chat layout never reconnects or loses messages.
+    val chatController = rememberChatController(
+        platform = platform,
+        channel = channel,
+        initialRoomId = roomId,
+        session = session,
+        prefs = prefs,
+    )
 
     // Live draggable chat sizes & per-session side/bottom override
     var sideChatWidthDp by remember(prefs.sideChatWidthDp) { mutableFloatStateOf(prefs.sideChatWidthDp) }
@@ -115,12 +125,6 @@ fun PlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.height > 0) {
-                    videoResolution = "${videoSize.width}×${videoSize.height}"
-                }
-            }
-
             override fun onPlaybackStateChanged(playbackState: Int) {
                 buffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED) {
@@ -210,6 +214,13 @@ fun PlayerScreen(
 
     LaunchedEffect(platform, channel, prefs.lowLatency) {
         loadStream(prefs.defaultQuality)
+    }
+
+    LaunchedEffect(platform, channel) {
+        while (true) {
+            viewerCount = VioletWireCore.channelViewers(platform, channel)
+            delay(45_000)
+        }
     }
 
     LaunchedEffect(playback?.relaySessionId) {
@@ -528,9 +539,7 @@ fun PlayerScreen(
             // Movable & resizable translucent chat overlay over the video (matches desktop)
             if (overlayChat && chatVisible && !inPipMode) {
                 ChatOverlayBox(
-                    platform = platform,
-                    channel = channel,
-                    roomId = roomId,
+                    chatController = chatController,
                     session = session,
                     prefs = prefs,
                     onPrefsChanged = onPrefsChanged,
@@ -576,9 +585,7 @@ fun PlayerScreen(
             Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                 val chatEl: @Composable () -> Unit = {
                     ChatPanel(
-                        platform = platform,
-                        channel = channel,
-                        initialRoomId = roomId,
+                        controller = chatController,
                         session = session,
                         prefs = prefs,
                         modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
@@ -649,15 +656,20 @@ fun PlayerScreen(
                             color = if (platform == "kick") VwColors.KickGreen else VwColors.TwitchPurple,
                         )
                     }
-                    if (prefs.showStreamStats && (videoResolution.isNotEmpty() || relayStatus.adsSkipped > 0)) {
-                        val parts = buildList {
-                            if (videoResolution.isNotEmpty()) add(videoResolution)
-                            if (relayStatus.adsSkipped > 0) add("${relayStatus.adsSkipped} ads filtered")
+                    val subParts = buildList {
+                        if (!isOffline && viewerCount != null) {
+                            add("${compactCount(viewerCount!!)} viewers")
                         }
+                        if (prefs.showStreamStats && relayStatus.adsSkipped > 0) {
+                            add("${relayStatus.adsSkipped} ads filtered")
+                        }
+                    }
+                    if (subParts.isNotEmpty()) {
                         Text(
-                            parts.joinToString(" · "),
+                            subParts.joinToString(" · "),
                             fontSize = 11.sp,
                             color = VwColors.TextDim,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -731,9 +743,7 @@ fun PlayerScreen(
                     val chatEl: @Composable () -> Unit = {
                         if (chatVisible) {
                             ChatPanel(
-                                platform = platform,
-                                channel = channel,
-                                initialRoomId = roomId,
+                                controller = chatController,
                                 session = session,
                                 prefs = prefs,
                                 modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
@@ -780,9 +790,7 @@ fun PlayerScreen(
                                 )
                             }
                             ChatPanel(
-                                platform = platform,
-                                channel = channel,
-                                initialRoomId = roomId,
+                                controller = chatController,
                                 session = session,
                                 prefs = prefs,
                                 modifier = Modifier.fillMaxWidth().weight(1f - portraitVideoWeight),
@@ -853,9 +861,7 @@ fun PlayerScreen(
 
 @Composable
 private fun ChatOverlayBox(
-    platform: String,
-    channel: String,
-    roomId: String,
+    chatController: ChatController,
     session: SavedSession?,
     prefs: AppPrefs,
     onPrefsChanged: (AppPrefs) -> Unit,
@@ -988,9 +994,7 @@ private fun ChatOverlayBox(
                 }
 
                 ChatPanel(
-                    platform = platform,
-                    channel = channel,
-                    initialRoomId = roomId,
+                    controller = chatController,
                     session = session,
                     prefs = prefs,
                     modifier = Modifier.weight(1f).fillMaxWidth(),

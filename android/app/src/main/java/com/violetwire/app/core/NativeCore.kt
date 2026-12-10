@@ -46,6 +46,7 @@ object NativeCore {
     ): String
     external fun stopRelay(sessionId: Long)
     external fun relayStatus(sessionId: Long): String
+    external fun channelViewers(platform: String, channel: String): String
 
     external fun startChat(platform: String, channel: String): Long
     external fun pollChat(sessionId: Long): String
@@ -285,6 +286,10 @@ object VioletWireCore {
 
     suspend fun relayStatus(sessionId: Long): RelayStatus = withContext(Dispatchers.IO) {
         unwrap<RelayStatus>(NativeCore.relayStatus(sessionId)).getOrDefault(RelayStatus())
+    }
+
+    suspend fun channelViewers(platform: String, channel: String): Long? = withContext(Dispatchers.IO) {
+        unwrap<Long?>(NativeCore.channelViewers(platform, channel)).getOrNull()
     }
 
     fun startChat(platform: String, channel: String): Long = NativeCore.startChat(platform, channel)

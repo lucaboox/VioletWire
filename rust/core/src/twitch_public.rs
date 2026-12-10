@@ -259,3 +259,25 @@ pub fn search(agent: &ureq::Agent, query_text: &str) -> Result<SearchResults> {
         .collect();
     Ok(SearchResults { channels, categories })
 }
+
+/// Returns the live viewer count for a Twitch channel, or `None` if offline.
+pub fn channel_viewers(agent: &ureq::Agent, login: &str) -> Result<Option<u64>> {
+    let login = login.trim().to_ascii_lowercase();
+    if !crate::is_login(&login) {
+        return Ok(None);
+    }
+    let query = r#"
+        query ($login: String!) {
+            user(login: $login) {
+                stream {
+                    viewersCount
+                }
+            }
+        }
+    "#;
+    let reply = gql_post(
+        agent,
+        &serde_json::json!({ "query": query, "variables": { "login": login } }),
+    )?;
+    Ok(reply["data"]["user"]["stream"]["viewersCount"].as_u64())
+}

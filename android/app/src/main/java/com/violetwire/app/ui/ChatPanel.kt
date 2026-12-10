@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
 private const val MAX_MESSAGES = 350
 private val PROVIDER_ORDER = listOf("7TV", "Twitch", "BTTV", "FFZ")
 
-private data class ChatEntry(
+data class ChatEntry(
     val seq: Long,
     val message: ChatMessage,
 )
@@ -148,16 +148,102 @@ private fun buildComposerTransform(
     return TransformedText(AnnotatedString(out.toString()), mapping) to spans
 }
 
+/**
+ * Holds a live chat connection, message buffer, emotes, and composer state above
+ * layout branches so toggling fullscreen, overlay mode, side/bottom chat, or PiP
+ * never disconnects chat or clears messages.
+ */
+class ChatController(
+    val platform: String,
+    val channel: String,
+    initialRoomId: String,
+) {
+    var connectionState by mutableStateOf("Connecting")
+    var roomId by mutableStateOf(initialRoomId)
+    var assets by mutableStateOf(ChatAssets())
+    val messages = mutableStateListOf<ChatEntry>()
+    var nextSeq by mutableLongStateOf(1L)
+    var draft by mutableStateOf("")
+    var sendError by mutableStateOf<String?>(null)
+    var sending by mutableStateOf(false)
+    var emotePickerOpen by mutableStateOf(false)
+    var emoteQuery by mutableStateOf("")
+    var activeProvider by mutableStateOf("7TV")
+    var autoScroll by mutableStateOf(true)
+}
+
 @Composable
-fun ChatPanel(
+fun rememberChatController(
     platform: String,
     channel: String,
     initialRoomId: String,
     session: SavedSession?,
     prefs: AppPrefs,
+): ChatController {
+    val scope = rememberCoroutineScope()
+    val controller = remember(platform, channel) {
+        ChatController(platform, channel, initialRoomId)
+    }
+
+    DisposableEffect(controller) {
+        val chatId = VioletWireCore.startChat(controller.platform, controller.channel)
+        val job = scope.launch {
+            while (true) {
+                val events = VioletWireCore.pollChat(chatId)
+                for (ev in events) {
+                    when (ev.kind) {
+                        "state" -> ev.state?.let { controller.connectionState = it }
+                        "room" -> ev.roomId?.let { if (it.isNotEmpty()) controller.roomId = it }
+                        "message" -> ev.message?.let { msg ->
+                            controller.messages.add(ChatEntry(controller.nextSeq++, msg))
+                        }
+                        "delete" -> ev.messageId?.let { id ->
+                            controller.messages.removeAll { it.message.id == id }
+                        }
+                        "clear_user" -> ev.login?.let { login ->
+                            controller.messages.removeAll { it.message.login == login }
+                        }
+                        "clear" -> controller.messages.clear()
+                    }
+                }
+                if (controller.messages.size > MAX_MESSAGES) {
+                    controller.messages.removeRange(0, controller.messages.size - MAX_MESSAGES)
+                }
+                delay(120)
+            }
+        }
+        onDispose {
+            job.cancel()
+            VioletWireCore.stopChat(chatId)
+        }
+    }
+
+    LaunchedEffect(controller, controller.roomId, session?.token?.accessToken, prefs.thirdPartyEmotes) {
+        var resolvedRoom = controller.roomId
+        if (resolvedRoom.isEmpty() && controller.platform == "twitch" && session != null) {
+            VioletWireCore.lookupTwitchUserId(session.token.accessToken, controller.channel)
+                .onSuccess { if (!it.isNullOrEmpty()) { resolvedRoom = it; controller.roomId = it } }
+        }
+        controller.assets = VioletWireCore.loadChatAssets(
+            platform = controller.platform,
+            roomId = resolvedRoom,
+            accessToken = session?.token?.accessToken.orEmpty(),
+            thirdParty = prefs.thirdPartyEmotes,
+        )
+    }
+
+    return controller
+}
+
+@Composable
+fun ChatPanel(
+    controller: ChatController,
+    session: SavedSession?,
+    prefs: AppPrefs,
     modifier: Modifier = Modifier,
     overlayMode: Boolean = false,
 ) {
+    val platform = controller.platform
     val context = LocalContext.current
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -177,63 +263,73 @@ fun ChatPanel(
             .build()
     }
 
-    var connectionState by remember(platform, channel) { mutableStateOf("Connecting") }
-    var roomId by remember(platform, channel) { mutableStateOf(initialRoomId) }
-    var assets by remember(platform, channel) { mutableStateOf(ChatAssets()) }
-    val messages = remember(platform, channel) { mutableStateListOf<ChatEntry>() }
-    var nextSeq by remember(platform, channel) { mutableLongStateOf(1L) }
-    var draft by remember { mutableStateOf("") }
-    var sendError by remember { mutableStateOf<String?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var emotePickerOpen by remember { mutableStateOf(false) }
-    var emoteQuery by remember { mutableStateOf("") }
-    var activeProvider by remember { mutableStateOf("7TV") }
-
-    DisposableEffect(platform, channel) {
-        val chatId = VioletWireCore.startChat(platform, channel)
-        val job = scope.launch {
-            while (true) {
-                val events = VioletWireCore.pollChat(chatId)
-                for (ev in events) {
-                    when (ev.kind) {
-                        "state" -> ev.state?.let { connectionState = it }
-                        "room" -> ev.roomId?.let { if (it.isNotEmpty()) roomId = it }
-                        "message" -> ev.message?.let { msg ->
-                            messages.add(ChatEntry(nextSeq++, msg))
-                        }
-                        "delete" -> ev.messageId?.let { id ->
-                            messages.removeAll { it.message.id == id }
-                        }
-                        "clear_user" -> ev.login?.let { login ->
-                            messages.removeAll { it.message.login == login }
-                        }
-                        "clear" -> messages.clear()
-                    }
-                }
-                if (messages.size > MAX_MESSAGES) {
-                    messages.removeRange(0, messages.size - MAX_MESSAGES)
-                }
-                delay(120)
-            }
-        }
-        onDispose {
-            job.cancel()
-            VioletWireCore.stopChat(chatId)
+    val connectionState = controller.connectionState
+    val roomId = controller.roomId
+    val assets = controller.assets
+    val messages = controller.messages
+    val nextSeq = controller.nextSeq
+    var draft by remember(controller) {
+        object : MutableState<String> {
+            override var value: String
+                get() = controller.draft
+                set(v) { controller.draft = v }
+            override fun component1() = value
+            override fun component2(): (String) -> Unit = { value = it }
         }
     }
-
-    LaunchedEffect(platform, roomId, session?.token?.accessToken, prefs.thirdPartyEmotes) {
-        var resolvedRoom = roomId
-        if (resolvedRoom.isEmpty() && platform == "twitch" && session != null) {
-            VioletWireCore.lookupTwitchUserId(session.token.accessToken, channel)
-                .onSuccess { if (!it.isNullOrEmpty()) { resolvedRoom = it; roomId = it } }
+    var sendError by remember(controller) {
+        object : MutableState<String?> {
+            override var value: String?
+                get() = controller.sendError
+                set(v) { controller.sendError = v }
+            override fun component1() = value
+            override fun component2(): (String?) -> Unit = { value = it }
         }
-        assets = VioletWireCore.loadChatAssets(
-            platform = platform,
-            roomId = resolvedRoom,
-            accessToken = session?.token?.accessToken.orEmpty(),
-            thirdParty = prefs.thirdPartyEmotes,
-        )
+    }
+    var sending by remember(controller) {
+        object : MutableState<Boolean> {
+            override var value: Boolean
+                get() = controller.sending
+                set(v) { controller.sending = v }
+            override fun component1() = value
+            override fun component2(): (Boolean) -> Unit = { value = it }
+        }
+    }
+    var emotePickerOpen by remember(controller) {
+        object : MutableState<Boolean> {
+            override var value: Boolean
+                get() = controller.emotePickerOpen
+                set(v) { controller.emotePickerOpen = v }
+            override fun component1() = value
+            override fun component2(): (Boolean) -> Unit = { value = it }
+        }
+    }
+    var emoteQuery by remember(controller) {
+        object : MutableState<String> {
+            override var value: String
+                get() = controller.emoteQuery
+                set(v) { controller.emoteQuery = v }
+            override fun component1() = value
+            override fun component2(): (String) -> Unit = { value = it }
+        }
+    }
+    var activeProvider by remember(controller) {
+        object : MutableState<String> {
+            override var value: String
+                get() = controller.activeProvider
+                set(v) { controller.activeProvider = v }
+            override fun component1() = value
+            override fun component2(): (String) -> Unit = { value = it }
+        }
+    }
+    var autoScroll by remember(controller) {
+        object : MutableState<Boolean> {
+            override var value: Boolean
+                get() = controller.autoScroll
+                set(v) { controller.autoScroll = v }
+            override fun component1() = value
+            override fun component2(): (Boolean) -> Unit = { value = it }
+        }
     }
 
     val availableProviders = remember(assets.categories) {
@@ -263,10 +359,6 @@ fun ChatPanel(
     }
 
     // Keep chat pinned to the newest message unless the user explicitly drags up.
-    // Keying on `nextSeq` (not `messages.size`) ensures auto-scroll keeps working
-    // once the ring buffer hits MAX_MESSAGES, and checking `isUserDragging`
-    // ensures fast message bursts or programmatic scrolls never trip pause mode.
-    var autoScroll by remember(platform, channel) { mutableStateOf(true) }
     val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(listState) {
         snapshotFlow { isUserDragging to listState.canScrollForward }

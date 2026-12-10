@@ -142,7 +142,85 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 
 // ----- Twitch IRC -----------------------------------------------------------
 
+fn load_twitch_history(channel: &str, limit: usize) -> Vec<ChatMessage> {
+    if !crate::is_login(channel) || limit == 0 {
+        return Vec::new();
+    }
+    let agent = crate::http_agent();
+    let limit = limit.min(200);
+    for url in [
+        format!(
+            "https://logs.zonian.dev/rm/{channel}?limit={limit}&hide_moderation_messages=false&hide_moderated_messages=false"
+        ),
+        format!(
+            "https://recent-messages.robotty.de/api/v2/recent-messages/{channel}?limit={limit}"
+        ),
+    ] {
+        let Ok(mut response) = agent
+            .get(&url)
+            .config()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .call()
+        else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = response
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_to_vec()
+        else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(lines) = value["messages"].as_array() else {
+            continue;
+        };
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for line in lines.iter().filter_map(|v| v.as_str()).take(500) {
+            match parse_twitch_line(line) {
+                Some(ChatEvent::Message { message }) => {
+                    if message.id.is_empty() || seen.insert(message.id.clone()) {
+                        messages.push(message);
+                    }
+                }
+                Some(ChatEvent::Delete { message_id }) => {
+                    messages.retain(|m| m.id != message_id);
+                }
+                Some(ChatEvent::ClearUser { login }) => {
+                    messages.retain(|m| m.login != login);
+                }
+                Some(ChatEvent::Clear) => {
+                    messages.clear();
+                    seen.clear();
+                }
+                _ => {}
+            }
+        }
+        messages.sort_by_key(|m| m.timestamp_ms);
+        if messages.len() > limit {
+            messages.drain(..messages.len() - limit);
+        }
+        return messages;
+    }
+    Vec::new()
+}
+
 fn run_twitch_loop(channel: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque<ChatEvent>>>) {
+    let history = load_twitch_history(&channel, 100);
+    if !stop.load(Ordering::Acquire) {
+        for message in history {
+            push_event(&events, ChatEvent::Message { message });
+        }
+    }
     let mut attempt = 0u32;
     while !stop.load(Ordering::Acquire) {
         push_event(
