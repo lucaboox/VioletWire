@@ -4,6 +4,35 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.29] - 2026-12-09
+
+### Improvements
+
+- The volume slider now shows a handle, keeps tracking if your cursor drifts
+  outside the bar while dragging, and responds to the mouse wheel.
+- The quality menu now anchors directly above the Quality button at any window
+  size, and its description reflects smooth quality switching.
+- Pressing Escape or clicking the video now dismisses both the quality menu and
+  the video stats panel.
+- The mini player now includes a visible button to return to the full player,
+  and its resize handle moves to the opposite top corner when dragged to the
+  left side of the window.
+- Player popups and overlays now follow OLED mode, and disabled buttons no
+  longer look clickable on hover.
+
+### Fixes
+
+- Minimizing VioletWire on Windows no longer stalls the video or takes several
+  seconds to recover when you bring the window back. Media Engine's video
+  presenter now stays drained while minimized, and any residual stall recovers
+  promptly on restore.
+- Clicking "Try again" after a playback error now keeps your mute state, volume,
+  layout mode, and mini-player state instead of resetting them.
+- Kick streams no longer time out prematurely at 25 seconds while waiting on
+  Kick's initial browser check.
+- Fixed root-relative HLS segment URL resolution and removed a busy-sleep loop
+  in the progressive stream relay.
+
 ## [0.3.4-alpha.28] - 2026-12-08
 
 ### Additions

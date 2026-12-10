@@ -7,7 +7,7 @@
 #   makepkg -si
 #
 pkgname=violetwire
-pkgver=0.3.4alpha.28
+pkgver=0.3.4alpha.29
 pkgrel=1
 pkgdesc="A Twitch and Kick viewer"
 arch=('x86_64')
