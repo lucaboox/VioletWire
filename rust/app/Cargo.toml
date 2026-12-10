@@ -1,6 +1,6 @@
 [package]
 name = "violetwire"
-version = "0.3.4-alpha.29"
+version = "0.3.4-alpha.30"
 description = "VioletWire, a Twitch and Kick viewer, built in Rust with GPUI"
 edition.workspace = true
 license.workspace = true

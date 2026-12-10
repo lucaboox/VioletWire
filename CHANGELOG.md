@@ -4,6 +4,40 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.30] - 2026-12-10
+
+### Additions
+
+- **VioletWire for Android**: native Kotlin + Jetpack Compose + Media3 (ExoPlayer)
+  client backed by the shared Rust core (`violetwire-core`, `arm64-v8a` &
+  `x86_64`), with Twitch & Kick ad-filtering HLS playback, foldable/tablet
+  side-by-side chat and swappable side navigation rail, Compact & Large feed
+  modes, categorized emote picker (`7TV`, `Twitch`, `BTTV`, `FFZ`), inline
+  animated emotes in the composer, movable/resizable translucent chat overlay,
+  in-stream Quick Settings, PiP, and adaptive VioletWire launcher icon.
+
+### Improvements
+
+- **Mini player close button**: the desktop mini player's `X` close button is
+  now always visible (instead of hidden until hovered) with a clear red hover
+  highlight.
+- **Offline search thumbnails & badges**: Desktop and Android search results now
+  show 16:9 channel cards where offline channels display `"Offline"` on the
+  thumbnail and a grey `OFFLINE` badge instead of red `LIVE` (including in the
+  desktop quick-search dropdown).
+
+### Fixes
+
+- **Offline channel detection**: Opening an offline channel (or watching a
+  stream that ends) on Windows, Linux, or Android now immediately shows a clean
+  `OFFLINE` overlay instead of falling back to the Streamlink CPU pipeline or
+  reporting a generic playback error.
+- **Bundled Streamlink `PYTHONPATH`**: Fixed `No module named streamlink_cli`
+  when launching Streamlink's bundled Windows Python by automatically adding its
+  sibling `pkgs` directory to `PYTHONPATH`.
+- **Android fast-chat auto-scroll**: Fixed chat locking up in fast-moving rooms
+  once the message buffer filled or during rapid bursts.
+
 ## [0.3.4-alpha.29] - 2026-12-09
 
 ### Improvements

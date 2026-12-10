@@ -90,7 +90,7 @@ jobs:
           name: violetwire-linux-appimage
           path: release
 
-      - name: Publish immutable GitHub pre-release
+      - name: Publish immutable GitHub release
         shell: pwsh
         run: |
           if (gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY 2>$null) {
@@ -107,8 +107,8 @@ jobs:
           }
           gh release create $env:GITHUB_REF_NAME @files `
             --repo $env:GITHUB_REPOSITORY `
-            --title "VioletWire (Rust) $($manifest.version)" `
-            --prerelease `
-            --notes "Rust preview build $($manifest.version)."
+            --title "VioletWire $($manifest.version)" `
+            --latest `
+            --notes "VioletWire $($manifest.version) for Windows, Linux, and Android. See CHANGELOG.md for full release notes."
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
