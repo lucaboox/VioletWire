@@ -519,11 +519,12 @@ fun ChatPanel(
             // Spacious popup Emote Picker (not constrained to the narrow chat column)
             // with desktop-style left provider rail + right section rail and clear icons.
             if (emotePickerOpen) {
-                val pickerBg = Color(0xFF121216)
-                val pickerBar = Color(0xFF18181E)
-                val pickerRail = Color(0xFF0C0C10)
-                val pickerBorder = Color(0xFF2B2B33)
-                val pickerSelected = Color(0xFF282832)
+                val pickerBg = if (prefs.oledMode) Color.Black else Color(0xFF121216)
+                val pickerBar = if (prefs.oledMode) Color(0xFF0A0A0D) else Color(0xFF18181E)
+                val pickerRail = if (prefs.oledMode) Color.Black else Color(0xFF0C0C10)
+                val pickerBorder = if (prefs.oledMode) Color(0xFF1E1E24) else Color(0xFF2B2B33)
+                val pickerTile = if (prefs.oledMode) Color(0xFF0E0E12) else Color(0xFF1A1A20)
+                val pickerSelected = if (prefs.oledMode) Color(0xFF1C1C22) else Color(0xFF282832)
 
                 Dialog(
                     onDismissRequest = { emotePickerOpen = false },
@@ -691,7 +692,7 @@ fun ChatPanel(
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(Color(0xFF1A1A20))
+                                                        .background(pickerTile)
                                                         .combinedClickable(
                                                             onClick = {
                                                                 val prefix = if (draft.isEmpty() || draft.endsWith(" ")) "" else " "
@@ -774,7 +775,7 @@ fun ChatPanel(
                                                 modifier = Modifier
                                                     .size(34.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(Color(0xFF1A1A20))
+                                                    .background(pickerTile)
                                                     .clickable {
                                                         scope.launch { pickerGridState.animateScrollToItem(targetIdx) }
                                                     },
@@ -883,8 +884,10 @@ fun ChatPanel(
             }
 
             // Composer row with inline animated emote rendering inside the text field
+            val imeVisible = WindowInsets.ime.getBottom(density) > 0
             val composerBg = if (overlayMode) {
-                Color(0xFF14141A).copy(alpha = (overlayAlpha + 0.15f).coerceAtMost(0.96f))
+                (if (prefs.oledMode) Color.Black else Color(0xFF14141A))
+                    .copy(alpha = (overlayAlpha + 0.15f).coerceAtMost(0.96f))
             } else {
                 MaterialTheme.colorScheme.surface
             }
@@ -892,7 +895,12 @@ fun ChatPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(composerBg)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = 6.dp,
+                        bottom = if (imeVisible) 14.dp else 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -935,7 +943,9 @@ fun ChatPanel(
                     }
                     BasicTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = { updated ->
+                            draft = applyAtomicEmoteDelete(draft, updated, assets.emotes)
+                        },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = VwColors.Text,
@@ -1224,6 +1234,51 @@ private fun ProviderRailIcon(provider: String, platform: String) {
             modifier = Modifier.size(20.dp),
         )
     }
+}
+
+/**
+ * Treats known emote tokens as atomic characters on single-character backspace:
+ * backspacing into an emote (or into the trailing space right after a freshly
+ * inserted emote at the end) removes the whole emote in one tap.
+ */
+private fun applyAtomicEmoteDelete(
+    oldText: String,
+    newText: String,
+    emotes: Map<String, String>,
+): String {
+    if (emotes.isEmpty() || newText.length != oldText.length - 1) return newText
+    var delIdx = oldText.lastIndex
+    for (i in newText.indices) {
+        if (oldText[i] != newText[i]) {
+            delIdx = i
+            break
+        }
+    }
+    var i = 0
+    while (i < oldText.length) {
+        if (oldText[i].isWhitespace()) {
+            i++
+            continue
+        }
+        val start = i
+        while (i < oldText.length && !oldText[i].isWhitespace()) i++
+        val end = i
+        val word = oldText.substring(start, end)
+        if (word in emotes) {
+            if (delIdx in start until end) {
+                val removeEnd = if (end < oldText.length && oldText[end] == ' ' && (start == 0 || oldText[start - 1] == ' ')) {
+                    end + 1
+                } else {
+                    end
+                }
+                return oldText.removeRange(start, removeEnd)
+            }
+            if (delIdx == end && delIdx == oldText.lastIndex && oldText[delIdx] == ' ') {
+                return oldText.removeRange(start, end + 1)
+            }
+        }
+    }
+    return newText
 }
 
 private fun parseHexColor(hex: String): Color = runCatching {

@@ -778,10 +778,11 @@ private fun ChatOverlayBox(
         val imePx = WindowInsets.ime.getBottom(density)
         val navPx = WindowInsets.navigationBars.getBottom(density)
         val keyboardDp = with(density) { (imePx - navPx).coerceAtLeast(0).toDp().value }
-        val usableH = (areaH - keyboardDp - margin * 2f).coerceAtLeast(120f)
+        val extraClearance = if (keyboardDp > 0f) 12f else 0f
+        val usableH = (areaH - keyboardDp - extraClearance - margin * 2f).coerceAtLeast(120f)
         val renderHeightDp = if (keyboardDp > 0f) heightDp.coerceAtMost(usableH) else heightDp
         val renderTopDp = if (keyboardDp > 0f) {
-            topDp.coerceIn(margin, (areaH - keyboardDp - renderHeightDp - margin).coerceAtLeast(margin))
+            topDp.coerceIn(margin, (areaH - keyboardDp - extraClearance - renderHeightDp - margin).coerceAtLeast(margin))
         } else {
             topDp
         }
