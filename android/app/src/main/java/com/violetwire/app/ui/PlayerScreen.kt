@@ -405,6 +405,17 @@ fun PlayerScreen(
                             tint = Color.White,
                         )
                     }
+                    Text(
+                        text = displayName,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                    )
                     IconButton(
                         onClick = {
                             controlsInteractionTick++
@@ -419,17 +430,6 @@ fun PlayerScreen(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    Text(
-                        text = displayName,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
-                    )
                     IconButton(
                         onClick = {
                             controlsInteractionTick++
@@ -774,16 +774,28 @@ private fun ChatOverlayBox(
             )
         }
 
+        // Lift the overlay above the soft keyboard when typing so the composer stays visible.
+        val imePx = WindowInsets.ime.getBottom(density)
+        val navPx = WindowInsets.navigationBars.getBottom(density)
+        val keyboardDp = with(density) { (imePx - navPx).coerceAtLeast(0).toDp().value }
+        val usableH = (areaH - keyboardDp - margin * 2f).coerceAtLeast(120f)
+        val renderHeightDp = if (keyboardDp > 0f) heightDp.coerceAtMost(usableH) else heightDp
+        val renderTopDp = if (keyboardDp > 0f) {
+            topDp.coerceIn(margin, (areaH - keyboardDp - renderHeightDp - margin).coerceAtLeast(margin))
+        } else {
+            topDp
+        }
+
         Box(
             modifier = Modifier
                 .offset {
                     IntOffset(
                         x = with(density) { leftDp.dp.toPx() }.roundToInt(),
-                        y = with(density) { topDp.dp.toPx() }.roundToInt(),
+                        y = with(density) { renderTopDp.dp.toPx() }.roundToInt(),
                     )
                 }
                 .width(widthDp.dp)
-                .height(heightDp.dp)
+                .height(renderHeightDp.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
         ) {

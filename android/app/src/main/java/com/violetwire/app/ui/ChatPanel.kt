@@ -883,10 +883,15 @@ fun ChatPanel(
             }
 
             // Composer row with inline animated emote rendering inside the text field
+            val composerBg = if (overlayMode) {
+                Color(0xFF14141A).copy(alpha = (overlayAlpha + 0.15f).coerceAtMost(0.96f))
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(composerBg)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
