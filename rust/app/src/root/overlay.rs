@@ -19,11 +19,14 @@ const MAX_WIDTH: f32 = 560.;
 const MIN_HEIGHT: f32 = 200.;
 const MAX_HEIGHT: f32 = 1000.;
 const MARGIN: f32 = 8.;
+/// Keeps the overlay clear of the bottom player control bar so controls stay clickable.
+const BOTTOM_MARGIN: f32 = 64.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Move,
-    Resize,
+    ResizeTopLeft,
+    ResizeBottomRight,
 }
 
 pub(super) struct OverlayDrag {
@@ -33,13 +36,15 @@ pub(super) struct OverlayDrag {
     container: (f32, f32),
 }
 
-/// Electron's `clampOverlayGeometry`: inside the video, within the limits.
+/// Electron's `clampOverlayGeometry`: inside the video, clear of the bottom
+/// controls bar, within the limits.
 fn clamp(geometry: OverlayPlacement, width: f32, height: f32) -> OverlayPlacement {
     let w = geometry.width.clamp(MIN_WIDTH, MAX_WIDTH).min((width - MARGIN * 2.).max(MIN_WIDTH)).round();
-    let h = geometry.height.max(MIN_HEIGHT).min(MAX_HEIGHT.min((height - MARGIN * 2.).max(0.))).round();
+    let max_h = (height - MARGIN - BOTTOM_MARGIN).max(0.);
+    let h = geometry.height.max(MIN_HEIGHT.min(max_h)).min(MAX_HEIGHT.min(max_h)).round();
     OverlayPlacement {
         left: geometry.left.min(width - w - MARGIN).max(MARGIN).round(),
-        top: geometry.top.min(height - h - MARGIN).max(MARGIN).round(),
+        top: geometry.top.min(height - h - BOTTOM_MARGIN).max(MARGIN).round(),
         width: w,
         height: h,
     }
@@ -72,8 +77,8 @@ impl Root {
             let measured = measured.clone();
             move |this: &mut Root, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Root>| {
                 cx.stop_propagation();
-                // A double-click on the resize handle resets the place.
-                if mode == Mode::Resize && event.click_count >= 2 {
+                // A double-click on either resize handle resets the place.
+                if matches!(mode, Mode::ResizeTopLeft | Mode::ResizeBottomRight) && event.click_count >= 2 {
                     this.overlay_drag = None;
                     this.overlay_live = None;
                     crate::preferences::update(cx, |s| s.chat_overlay = None);
@@ -114,22 +119,43 @@ impl Root {
                     .tooltip(|_, cx| cx.new(|_| ui::Tooltip("Drag to move the chat".into())).into())
                     .on_mouse_down(MouseButton::Left, cx.listener(begin(Mode::Move))),
             );
-        let handle = div()
+        let handle_tl = div()
             .id("overlay-resize")
             .absolute()
             .top(px(4.))
             .left(px(4.))
             .occlude()
-            .opacity(0.)
+            .opacity(0.65)
             .group_hover("chat-overlay", |style| style.opacity(1.))
             .child(
                 ui::icon_button("overlay-resize-button", Icon::Resize, "Drag to resize · double-click to reset", false)
                     .w(px(26.))
                     .h(px(26.))
                     .rounded(px(6.))
-                    .bg(rgba(0x0a0a0cb8))
+                    .bg(rgba(0x0a0a0cd8))
+                    .border_1()
+                    .border_color(rgba(0xffffff28))
                     .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
-                    .on_mouse_down(MouseButton::Left, cx.listener(begin(Mode::Resize))),
+                    .on_mouse_down(MouseButton::Left, cx.listener(begin(Mode::ResizeTopLeft))),
+            );
+        let handle_br = div()
+            .id("overlay-resize-br")
+            .absolute()
+            .bottom(px(4.))
+            .right(px(4.))
+            .occlude()
+            .opacity(0.65)
+            .group_hover("chat-overlay", |style| style.opacity(1.))
+            .child(
+                ui::icon_button("overlay-resize-br-button", Icon::Resize, "Drag to resize · double-click to reset", false)
+                    .w(px(24.))
+                    .h(px(24.))
+                    .rounded(px(6.))
+                    .bg(rgba(0x0a0a0cd8))
+                    .border_1()
+                    .border_color(rgba(0xffffff28))
+                    .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+                    .on_mouse_down(MouseButton::Left, cx.listener(begin(Mode::ResizeBottomRight))),
             );
         let base = div()
             .id("chat-overlay")
@@ -144,12 +170,13 @@ impl Root {
                 .top(px(geometry.top))
                 .w(px(geometry.width))
                 .h(px(geometry.height)),
-            None => base.right_3().top_3().bottom(px(64.)).w(px(340.)),
+            None => base.right_3().top_3().bottom(px(BOTTOM_MARGIN)).w(px(340.)),
         };
         placed_box
             .child(chat.cached(gpui::StyleRefinement::default().size_full()))
             .child(strip)
-            .child(handle)
+            .child(handle_tl)
+            .child(handle_br)
             .into_any_element()
     }
 
@@ -170,7 +197,7 @@ impl Root {
                     let start = drag.start;
                     let next = match drag.mode {
                         Mode::Move => OverlayPlacement { left: start.left + dx, top: start.top + dy, ..start },
-                        Mode::Resize => {
+                        Mode::ResizeTopLeft => {
                             // The bottom-right corner stays where it is.
                             let width = (start.width - dx).clamp(MIN_WIDTH, MAX_WIDTH);
                             let height = (start.height - dy).clamp(MIN_HEIGHT, MAX_HEIGHT);
@@ -179,6 +206,16 @@ impl Root {
                                 top: start.top + start.height - height,
                                 width,
                                 height,
+                            }
+                        }
+                        Mode::ResizeBottomRight => {
+                            // The top-left corner stays where it is.
+                            let width = (start.width + dx).clamp(MIN_WIDTH, MAX_WIDTH);
+                            let height = (start.height + dy).clamp(MIN_HEIGHT, MAX_HEIGHT);
+                            OverlayPlacement {
+                                width,
+                                height,
+                                ..start
                             }
                         }
                     };
@@ -212,6 +249,6 @@ mod tests {
         assert_eq!(inside.width, MAX_WIDTH);
         assert_eq!(inside.height, MIN_HEIGHT);
         assert_eq!(inside.left, MARGIN);
-        assert_eq!(inside.top, 700. - MIN_HEIGHT - MARGIN);
+        assert_eq!(inside.top, 700. - MIN_HEIGHT - BOTTOM_MARGIN);
     }
 }
