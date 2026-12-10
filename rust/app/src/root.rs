@@ -2707,22 +2707,21 @@ impl Root {
         width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(stream) = channel.stream.as_ref() else {
-            return div().into_any_element();
-        };
+        let stream = channel.stream.as_ref();
         let login = channel.login.clone();
         let name = SharedString::from(channel.display_name.clone());
         let group = SharedString::from(format!("card-{}", channel.id));
         let thumbnail = stream
-            .thumbnail_url
-            .as_deref()
+            .and_then(|s| s.thumbnail_url.as_deref())
             .and_then(|url| self.image(url));
-        let category: SharedString = if stream.game_name.is_empty() {
-            "Live".into()
-        } else {
-            stream.game_name.clone().into()
+        let category: SharedString = match stream {
+            Some(s) if s.game_name.is_empty() => "Live".into(),
+            Some(s) => s.game_name.clone().into(),
+            None => "Offline".into(),
         };
-        let tags = crate::format::visible_tags(&stream.language, &stream.tags);
+        let tags = stream
+            .map(|s| crate::format::visible_tags(&s.language, &s.tags))
+            .unwrap_or_default();
         div()
             .id(group.clone())
             .group(group.clone())
@@ -2737,7 +2736,7 @@ impl Root {
                     .w_full()
                     .h(px(width * 9. / 16.))
                     .rounded_lg()
-                    .bg(rgb(0x000000))
+                    .bg(if stream.is_some() { rgb(0x000000) } else { rgb(0x141418) })
                     .border_1()
                     .border_color(theme::border())
                     .group_hover(group, |style| style.border_color(theme::violet()))
@@ -2749,25 +2748,50 @@ impl Root {
                                 .object_fit(ObjectFit::Cover),
                         )
                     })
-                    .child(
+                    .when(stream.is_none(), |frame| {
+                        frame.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0x71717a))
+                                .child("Offline"),
+                        )
+                    })
+                    .child(if stream.is_some() {
                         pill("LIVE")
                             .bg(rgb(0xe91916))
                             .font_weight(FontWeight::EXTRA_BOLD)
                             .absolute()
                             .top_2()
-                            .left_2(),
-                    )
-                    .child(
-                        pill(format!("{} viewers", compact_count(stream.viewer_count)))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .left_2()
+                    } else {
+                        pill("OFFLINE")
+                            .bg(rgb(0x3f3f46))
+                            .text_color(rgb(0xd4d4d8))
+                            .font_weight(FontWeight::EXTRA_BOLD)
                             .absolute()
-                            .bottom_2()
-                            .left_2(),
-                    )
-                    .when_some(uptime(&stream.started_at, now), |frame, time| {
-                        frame.child(pill(time).absolute().bottom_2().right_2())
-                    }),
+                            .top_2()
+                            .left_2()
+                    })
+                    .when_some(stream.filter(|s| s.viewer_count > 0), |frame, s| {
+                        frame.child(
+                            pill(format!("{} viewers", compact_count(s.viewer_count)))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .absolute()
+                                .bottom_2()
+                                .left_2(),
+                        )
+                    })
+                    .when_some(
+                        stream.and_then(|s| uptime(&s.started_at, now)),
+                        |frame, time| frame.child(pill(time).absolute().bottom_2().right_2()),
+                    ),
             )
             .child(
                 div()
@@ -2787,16 +2811,24 @@ impl Root {
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(0xeeeef0))
-                                    .child(SharedString::from(stream.title.clone())),
+                                    .child(SharedString::from(
+                                        stream
+                                            .map(|s| s.title.as_str())
+                                            .filter(|t| !t.is_empty())
+                                            .unwrap_or(channel.display_name.as_str())
+                                            .to_owned(),
+                                    )),
                             )
-                            .child(
-                                div()
-                                    .mt(px(3.))
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(0x9a9aa5))
-                                    .child(channel.display_name.clone()),
-                            )
+                            .when(stream.is_some(), |col| {
+                                col.child(
+                                    div()
+                                        .mt(px(3.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(0x9a9aa5))
+                                        .child(channel.display_name.clone()),
+                                )
+                            })
                             .child(
                                 div()
                                     .mt(px(2.))

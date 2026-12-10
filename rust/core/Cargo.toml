@@ -1,0 +1,25 @@
+[package]
+name = "violetwire-core"
+version = "0.3.4-alpha.29"
+description = "Shared Twitch/Kick playback resolver, ad-filtering HLS relay, Helix API, and chat engine for VioletWire"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "violetwire_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure-Rust TLS so Android cross-compilation needs no OpenSSL C build.
+ureq = { version = "3.5", default-features = false, features = ["json", "rustls", "gzip"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["rustls-tls-webpki-roots", "handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+getrandom = "0.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

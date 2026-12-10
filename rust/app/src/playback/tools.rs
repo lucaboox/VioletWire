@@ -1,7 +1,8 @@
 //! Finds the external programs playback uses: Streamlink (run through its
 //! Python, so there is no launcher process in between) and FFmpeg.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::Result;
 
@@ -22,6 +23,22 @@ pub fn find() -> Result<Tools> {
 
 pub fn streamlink_python() -> Result<PathBuf> {
     system::streamlink_python()
+}
+
+/// Builds a `Command` for Streamlink's Python with its sibling `pkgs` folder
+/// on `PYTHONPATH` when present (Windows portable bundles keep `streamlink`
+/// and `streamlink_cli` in `<root>\pkgs` rather than `site-packages`).
+pub fn streamlink_command(python: &Path) -> Command {
+    let mut command = Command::new(python);
+    if let Some(pkgs) = python
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("pkgs"))
+        .filter(|pkgs| pkgs.is_dir())
+    {
+        command.env("PYTHONPATH", pkgs);
+    }
+    command
 }
 
 #[cfg(windows)]
@@ -198,7 +215,8 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::parse_shebang;
-        use std::path::PathBuf;
+        use std::path::{Path, PathBuf};
+use std::process::Command;
 
         #[test]
         fn reads_the_interpreter_from_a_launcher() {

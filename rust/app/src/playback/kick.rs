@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{Mutex, PoisonError, mpsc},
     time::Duration,
 };
@@ -36,7 +36,7 @@ static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
 impl Helper {
     fn start() -> Result<Self> {
         let job = Job::new()?;
-        let mut child = Command::new(tools::streamlink_python()?)
+        let mut child = tools::streamlink_command(&tools::streamlink_python()?)
             .args(["-u", "-c", SCRIPT])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -115,7 +115,7 @@ fn query(request: Value) -> Result<Value> {
     drop(helper);
     match value["error"].as_str() {
         None => Ok(value["data"].take()),
-        Some("offline") => bail!("This Kick channel is offline."),
+        Some("offline") => Err(super::resolver::Offline.into()),
         Some("PluginError") => bail!("Kick refused the lookup. Try again later."),
         // Streamlink gained its Kick plugin in 2025; older packages lack it.
         Some("NoPluginError") => bail!("This Streamlink is too old to play Kick. Update Streamlink."),
@@ -143,7 +143,7 @@ pub fn streams(slug: &str) -> Result<Vec<super::twitch::Variant>> {
     }
     let value = query(serde_json::json!({"kind": "streams", "slug": slug}))?;
     if value.as_object().is_none_or(serde_json::Map::is_empty) {
-        bail!("This Kick channel is offline.");
+        return Err(super::resolver::Offline.into());
     }
     let mut variants: Vec<super::twitch::Variant> = value
         .as_object()

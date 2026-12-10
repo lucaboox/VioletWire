@@ -98,6 +98,7 @@ pub struct Player {
     pipeline: Option<Pipeline>,
     frame: Option<Arc<RenderImage>>,
     failure: Option<SharedString>,
+    offline: bool,
     /// Keeps the display on while video plays (see `update_awake`).
     awake: Option<crate::power::KeepAwake>,
 }
@@ -221,6 +222,7 @@ impl Player {
             pipeline: None,
             frame: None,
             failure: None,
+            offline: false,
             awake: None,
         }
     }
@@ -241,8 +243,13 @@ impl Player {
                     return player;
                 }
                 // The CPU path is Twitch-only (Streamlink's CLI): a Kick
-                // channel shows why the GPU path stopped (offline, say).
-                Err(error) if probe || crate::kick::slug(login).is_some() => {
+                // channel or an offline channel stops immediately without falling back.
+                Err(error)
+                    if probe
+                        || error.is::<crate::playback::resolver::Offline>()
+                        || crate::kick::slug(login).is_some() =>
+                {
+                    player.offline = error.is::<crate::playback::resolver::Offline>();
                     player.failure = Some(error.to_string().into());
                     return player;
                 }
@@ -318,6 +325,7 @@ impl Player {
     fn handle_gpu_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         eprintln!("Video stopped: {error}.");
         self.gpu = None;
+        self.offline = error.is::<crate::playback::resolver::Offline>();
         self.failure = Some(error.to_string().into());
         self.update_awake();
         cx.notify();
@@ -326,11 +334,13 @@ impl Player {
     #[cfg(windows)]
     fn handle_gpu_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         let ended = self.gpu.as_ref().is_some_and(GpuPlayback::ended);
+        let is_offline = error.is::<crate::playback::resolver::Offline>() || ended;
         let probe = std::env::args().any(|arg| arg == "--video-probe-seconds");
         eprintln!("GPU video stopped: {error}.");
         self.gpu = None;
         self.gpu_frame = None;
-        if probe || ended || crate::kick::slug(&self.login).is_some() {
+        if probe || is_offline || crate::kick::slug(&self.login).is_some() {
+            self.offline = is_offline;
             self.failure = Some(error.to_string().into());
         } else {
             eprintln!("Using CPU compatibility playback.");
@@ -1538,12 +1548,33 @@ impl Render for Player {
                                             ),
                                     )
                                 })
+                                .when(self.offline && !starting, |v| {
+                                    v.child(
+                                        div()
+                                            .px(px(10.))
+                                            .py(px(3.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(0x3f3f46))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_color(rgb(0xe4e4e7))
+                                            .child("OFFLINE"),
+                                    )
+                                })
                                 .child(
                                     div()
-                                        .text_size(px(if starting { 18. } else { 14. }))
+                                        .text_size(px(if starting || self.offline { 18. } else { 14. }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(text),
                                 )
+                                .when(self.offline && !starting, |v| {
+                                    v.child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(theme::text_dim())
+                                            .child("This channel isn't streaming right now."),
+                                    )
+                                })
                                 .when(starting, |v| {
                                     v.child(
                                         div()

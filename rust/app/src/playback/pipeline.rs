@@ -73,7 +73,8 @@ impl Pipeline {
         let mut children = Children(Vec::new());
 
         // Anonymous for now: a token would have to travel by stdin, never argv.
-        let mut streamlink = Command::new(&tools.streamlink_python)
+        let mut streamlink = tools::streamlink_command(&tools.streamlink_python);
+        let mut streamlink = streamlink
             .args(["-m", "streamlink_cli", "--stdout", "--loglevel", "error"])
             .args(["--twitch-low-latency", "--hls-live-edge", "2"])
             .arg(format!("twitch.tv/{login}"))

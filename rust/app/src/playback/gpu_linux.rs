@@ -676,7 +676,7 @@ impl GpuPlayback {
                     self.restart_at = Some(sequence);
                     Ok(None)
                 }
-                Some(Outcome::Ended) => bail!("The stream ended."),
+                Some(Outcome::Ended) => return Err(resolver::Offline.into()),
                 Some(Outcome::Behind) => self.reconnect().map(|()| None),
                 Some(Outcome::Failed(reason)) if !played && self.frames == 0 => {
                     bail!(error.unwrap_or(reason))
@@ -755,6 +755,7 @@ impl GpuPlayback {
                 self.set_paused(false);
                 Ok(())
             }
+            Err(error) if error.is::<resolver::Offline>() => Err(error),
             Err(error) if purpose == Purpose::Reconnect => {
                 Err(error.context("The stream stopped and could not be reconnected."))
             }

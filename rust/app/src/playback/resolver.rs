@@ -15,6 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The channel is not currently live.
+#[derive(Debug)]
+pub struct Offline;
+
+impl std::fmt::Display for Offline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This channel is offline.")
+    }
+}
+
+impl std::error::Error for Offline {}
+
 const SCRIPT: &str = include_str!("streamlink-worker.py");
 const LIMIT: u64 = 128 * 1024;
 struct Request {
@@ -178,7 +190,7 @@ pub fn warm_up() {
                                     }
                                 }
                                 Ok(super::twitch::Lookup::Offline) => {
-                                    bail!("No playable stream was found.")
+                                    return Err(Offline.into());
                                 }
                                 // Fall through to Streamlink.
                                 Err(_) => {}
@@ -190,7 +202,7 @@ pub fn warm_up() {
                         if let Some(warm) = &mut worker {
                             match warm.resolve(&request, &stopping) {
                                 Ok(Some(resolved)) => return Ok(resolved),
-                                Ok(None) => bail!("No playable stream was found."),
+                                Ok(None) => return Err(Offline.into()),
                                 Err(_) => {
                                     worker = None;
                                 }
@@ -204,7 +216,7 @@ pub fn warm_up() {
                         // Retain the CLI compatibility path when the private worker fails.
                         let cold = Worker::cold(&request.login, &request.quality)?;
                         cold.next_url(&request.cancelled, &stopping, &request.quality)?
-                            .context("No playable stream was found.")
+                            .ok_or_else(|| anyhow::Error::from(Offline))
                     })();
                     if std::env::var_os("VIOLETWIRE_PLAYBACK_LOG").is_some() {
                         eprintln!("[lookup] answered after {} ms", received.elapsed().as_millis());
@@ -308,12 +320,12 @@ struct Worker {
 }
 impl Worker {
     fn start() -> Result<Self> {
-        let mut command = Command::new(tools::streamlink_python()?);
+        let mut command = tools::streamlink_command(&tools::streamlink_python()?);
         command.args(["-u", "-c", SCRIPT]);
         Self::spawn(command, false)
     }
     fn cold(login: &str, quality: &str) -> Result<Self> {
-        let mut command = Command::new(tools::streamlink_python()?);
+        let mut command = tools::streamlink_command(&tools::streamlink_python()?);
         command
             .args([
                 "-m",

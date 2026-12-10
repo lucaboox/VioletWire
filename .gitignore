@@ -18,3 +18,10 @@ __pycache__/
 
 # Rust rewrite build output
 rust/target/
+
+# Android build output
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/

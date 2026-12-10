@@ -181,10 +181,11 @@ impl Root {
             .when(on_left, |el| el.left(px(6.)))
             .when(!on_left, |el| el.right(px(6.)))
             .occlude()
-            .invisible()
-            .group_hover("mini", |style| style.visible())
             .child(
                 overlay_button("mini-close", Icon::Close, "Close the stream")
+                    .bg(rgba(0x0a0a0cd8))
+                    .hover(|style| style.bg(crate::theme::close_hover()).text_color(rgb(0xffffff)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.close_player(window, cx))),
             );
         let box_ = div()

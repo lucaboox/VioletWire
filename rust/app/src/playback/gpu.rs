@@ -633,7 +633,7 @@ impl GpuPlayback {
                 self.reconnect()?;
                 return Ok(None);
             }
-            bail!("The stream ended.");
+            return Err(resolver::Offline.into());
         }
         let frame = engine.frame()?;
         if frame.is_some() {
@@ -742,7 +742,7 @@ impl GpuPlayback {
                 self.reconnect()?;
                 return Ok(());
             }
-            bail!("The stream ended.");
+            return Err(resolver::Offline.into());
         }
         if engine.tick_without_transfer()?.is_some() {
             self.last_frame_at = now;
@@ -813,6 +813,7 @@ impl GpuPlayback {
                 }
                 Ok(())
             }
+            Err(error) if error.is::<resolver::Offline>() => Err(error),
             Err(error) if purpose == Purpose::Reconnect => {
                 Err(error.context("The stream stopped and could not be reconnected."))
             }

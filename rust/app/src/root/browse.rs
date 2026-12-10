@@ -638,6 +638,9 @@ impl Root {
             (self.section == Section::Search && self.playing.is_none()).then_some(&self.search.kick_full),
         ];
         for channel in kick.into_iter().flatten().flatten() {
+            if let Some(url) = channel.stream.as_ref().and_then(|s| s.thumbnail_url.clone()) {
+                wanted.push((url, period));
+            }
             if let Some(url) = &channel.profile_image_url {
                 wanted.push((url.clone(), 0));
             }
@@ -653,6 +656,9 @@ impl Root {
         }
         for results in results.into_iter().flatten() {
             for channel in &results.channels {
+                if let Some(url) = channel.stream.as_ref().and_then(|s| s.thumbnail_url.clone()) {
+                    wanted.push((url, period));
+                }
                 if let Some(url) = &channel.profile_image_url {
                     wanted.push((url.clone(), 0));
                 }
@@ -944,8 +950,8 @@ impl Root {
         let platform = Self::search_platform(cx);
         let signed_in = matches!(self.auth, Auth::SignedIn(_));
         let available = (width - 76.).max(200.);
-        let columns = ((available + 14.) / (300. + 14.)).floor().max(1.);
-        let channel_width = ((available - (columns - 1.) * 14.) / columns).floor();
+        let columns = ((available + 16.) / 316.).floor().max(1.);
+        let channel_width = ((available - (columns - 1.) * 16.) / columns).floor();
         let now = auth::now();
         let mut page = div()
             .id("search")
@@ -1035,8 +1041,9 @@ impl Root {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap(px(14.))
-                        .children(list.iter().map(|channel| self.search_channel_card(channel, channel_width, now, cx))),
+                        .gap_x_4()
+                        .gap_y_7()
+                        .children(list.iter().map(|channel| self.card(channel, now, channel_width, cx))),
                 )
         };
         if platform.twitch() && !results.categories.is_empty() {
@@ -1059,29 +1066,6 @@ impl Root {
             page = page.child(note("No channels or categories found."));
         }
         page.into_any_element()
-    }
-
-    fn search_channel_card(&self, channel: &FollowedChannel, width: f32, now: u64, cx: &Context<Self>) -> AnyElement {
-        let login = channel.login.clone();
-        let name = SharedString::from(channel.display_name.clone());
-        div()
-            .id(SharedString::from(format!("search-channel-{}", channel.id)))
-            .w(px(width))
-            .h(px(76.))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_3()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::surface())
-            .cursor_pointer()
-            .hover(|style| style.bg(theme::surface_hover()).border_color(theme::selected_border()))
-            .child(self.avatar(channel.profile_image_url.as_deref(), 48.))
-            .child(channel_text(channel, now, 14.))
-            .on_click(cx.listener(move |this, _, window, cx| this.play(&login, name.clone(), window, cx)))
-            .into_any_element()
     }
 
     /// The panel under the top search box: Electron's `top-search-results`.
@@ -1414,18 +1398,26 @@ fn channel_text(channel: &FollowedChannel, now: u64, size: f32) -> Div {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(channel.display_name.clone()),
                 )
-                .when(channel.stream.is_some(), |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .px(px(5.))
-                            .rounded(px(4.))
-                            .bg(theme::live())
-                            .text_size(px(9.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child("LIVE"),
-                    )
+                .child(if channel.stream.is_some() {
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(theme::live())
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xffffff))
+                        .child("LIVE")
+                } else {
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(rgb(0x3f3f46))
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xd4d4d8))
+                        .child("OFFLINE")
                 }),
         )
         .child(

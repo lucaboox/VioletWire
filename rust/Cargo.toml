@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app"]
+members = ["app", "core"]
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }

@@ -4,8 +4,13 @@
 # stdin, one JSON line out per request. Only public data is asked for; no
 # account is involved.
 import json
+from pathlib import Path
 import re
 import sys
+
+pkgs = Path(sys.executable).resolve().parent.parent / "pkgs"
+if pkgs.is_dir():
+    sys.path.insert(0, str(pkgs))
 
 SLUG = re.compile(r"[a-z0-9_-]{1,40}")
 URL = re.compile(r"https://(web\.)?kick\.com/[A-Za-z0-9/_\-?=&%.,]{1,400}")
