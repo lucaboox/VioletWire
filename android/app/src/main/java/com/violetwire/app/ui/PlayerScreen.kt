@@ -108,10 +108,9 @@ fun PlayerScreen(
         prefs = prefs,
     )
 
-    // Live draggable chat sizes & per-session side/bottom override
+    // Live draggable chat sizes
     var sideChatWidthDp by remember(prefs.sideChatWidthDp) { mutableFloatStateOf(prefs.sideChatWidthDp) }
     var portraitVideoWeight by remember { mutableFloatStateOf(0.36f) }
-    var sideOverride by remember { mutableStateOf<Boolean?>(null) }
 
     BackHandler(enabled = isFullscreen) {
         onFullscreenChanged(false)
@@ -237,13 +236,10 @@ fun PlayerScreen(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Cover screen on Fold 8 is ~475 dp; unfolded inner screen is ~932 dp.
-        val isWide = maxWidth >= 560.dp || maxWidth > maxHeight
-        LaunchedEffect(isWide) {
-            sideOverride = null
-        }
-        val sideBySide = sideOverride ?: when (prefs.chatLayoutMode) {
-            ChatLayoutMode.AUTO -> isWide
+        // Portrait/vertical puts chat on the bottom; landscape puts chat on the side.
+        val isLandscape = maxWidth > maxHeight
+        val sideBySide = when (prefs.chatLayoutMode) {
+            ChatLayoutMode.AUTO -> isLandscape
             ChatLayoutMode.SIDE -> true
             ChatLayoutMode.BOTTOM -> false
         }
@@ -428,20 +424,6 @@ fun PlayerScreen(
                             contentDescription = "Quality",
                             tint = Color.White,
                             modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            controlsInteractionTick++
-                            overlayChat = false
-                            sideOverride = !sideBySide
-                        },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ViewSidebar,
-                            contentDescription = "Switch side/bottom chat",
-                            tint = if (sideBySide && !overlayChat) VwColors.VioletHover else Color.White,
                         )
                     }
                     IconButton(

@@ -14,7 +14,7 @@ data class SavedSession(
 )
 
 enum class ChatLayoutMode(val key: String, val label: String) {
-    AUTO("auto", "Auto (Side when unfolded/landscape)"),
+    AUTO("auto", "Auto (Bottom vertical, Side landscape)"),
     SIDE("side", "Always Side"),
     BOTTOM("bottom", "Always Bottom"),
     ;
