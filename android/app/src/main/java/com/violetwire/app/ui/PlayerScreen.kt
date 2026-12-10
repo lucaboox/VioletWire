@@ -558,6 +558,7 @@ fun PlayerScreen(
                     chatController = chatController,
                     session = session,
                     prefs = prefs,
+                    controlsVisible = controlsVisible,
                     onPrefsChanged = onPrefsChanged,
                 )
             }
@@ -722,6 +723,7 @@ private fun ChatOverlayBox(
     chatController: ChatController,
     session: SavedSession?,
     prefs: AppPrefs,
+    controlsVisible: Boolean,
     onPrefsChanged: (AppPrefs) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -736,18 +738,16 @@ private fun ChatOverlayBox(
         val areaW = maxWidth.value
         val areaH = maxHeight.value
         val margin = 8f
-        // Keep the overlay clear of the bottom player control bar so buttons stay tappable.
-        val bottomMargin = 56f
         val minW = 200f.coerceAtMost((areaW - margin * 2f).coerceAtLeast(140f))
         val maxW = 520f.coerceAtMost((areaW - margin * 2f).coerceAtLeast(minW))
-        val minH = 160f.coerceAtMost((areaH - margin - bottomMargin).coerceAtLeast(120f))
-        val maxH = 800f.coerceAtMost((areaH - margin - bottomMargin).coerceAtLeast(minH))
+        val minH = 160f.coerceAtMost((areaH - margin * 2f).coerceAtLeast(120f))
+        val maxH = 800f.coerceAtMost((areaH - margin * 2f).coerceAtLeast(minH))
 
         var widthDp by remember(prefs.chatOverlayWidthDp, areaW) {
             mutableFloatStateOf(prefs.chatOverlayWidthDp.coerceIn(minW, maxW))
         }
         var heightDp by remember(prefs.chatOverlayHeightDp, prefs.chatOverlayTopDp, areaH) {
-            val defaultH = if (prefs.chatOverlayTopDp < 0f) (areaH - margin - bottomMargin).coerceIn(minH, maxH) else prefs.chatOverlayHeightDp
+            val defaultH = if (prefs.chatOverlayTopDp < 0f) (areaH - margin * 2f).coerceIn(minH, maxH) else prefs.chatOverlayHeightDp
             mutableFloatStateOf(defaultH.coerceIn(minH, maxH))
         }
         var leftDp by remember(prefs.chatOverlayLeftDp, areaW) {
@@ -756,9 +756,9 @@ private fun ChatOverlayBox(
             mutableFloatStateOf(initial.coerceIn(margin, (areaW - w - margin).coerceAtLeast(margin)))
         }
         var topDp by remember(prefs.chatOverlayTopDp, areaH) {
-            val h = (if (prefs.chatOverlayTopDp < 0f) areaH - margin - bottomMargin else prefs.chatOverlayHeightDp).coerceIn(minH, maxH)
+            val h = (if (prefs.chatOverlayTopDp < 0f) areaH - margin * 2f else prefs.chatOverlayHeightDp).coerceIn(minH, maxH)
             val initial = if (prefs.chatOverlayTopDp < 0f) margin else prefs.chatOverlayTopDp
-            mutableFloatStateOf(initial.coerceIn(margin, (areaH - h - bottomMargin).coerceAtLeast(margin)))
+            mutableFloatStateOf(initial.coerceIn(margin, (areaH - h - margin).coerceAtLeast(margin)))
         }
 
         val saveGeometry: () -> Unit = {
@@ -772,17 +772,22 @@ private fun ChatOverlayBox(
             )
         }
 
-        // Lift the overlay above the soft keyboard when typing so the composer stays visible,
-        // and otherwise keep its bottom edge above the player controls bar.
+        // Full height when idle; temporarily shrink/lift above the bottom player controls
+        // when controls are visible (or above the soft keyboard when typing).
         val imePx = WindowInsets.ime.getBottom(density)
         val navPx = WindowInsets.navigationBars.getBottom(density)
         val keyboardDp = with(density) { (imePx - navPx).coerceAtLeast(0).toDp().value }
-        val activeBottomReserve = if (keyboardDp > 0f) keyboardDp + 12f else bottomMargin
-        val usableH = (areaH - activeBottomReserve - margin).coerceAtLeast(120f)
+        val activeBottomReserve = when {
+            keyboardDp > 0f -> keyboardDp + 12f
+            controlsVisible -> 56f
+            else -> margin
+        }
+        val activeTopReserve = if (controlsVisible && keyboardDp == 0f) 48f else margin
+        val usableH = (areaH - activeBottomReserve - activeTopReserve).coerceAtLeast(120f)
         val renderHeightDp = heightDp.coerceAtMost(usableH)
         val renderTopDp = topDp.coerceIn(
-            margin,
-            (areaH - activeBottomReserve - renderHeightDp).coerceAtLeast(margin),
+            activeTopReserve,
+            (areaH - activeBottomReserve - renderHeightDp).coerceAtLeast(activeTopReserve),
         )
 
         // Auto-hide the overlay chrome (border, top mover, composer) after 5s of idle.
@@ -795,7 +800,6 @@ private fun ChatOverlayBox(
 
         var moveBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var resizeCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        var resizeBrCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         // GPU-only live drag translation so moving the overlay never recomposes chat messages.
         var dragTranslationX by remember { mutableFloatStateOf(0f) }
         var dragTranslationY by remember { mutableFloatStateOf(0f) }
@@ -840,7 +844,7 @@ private fun ChatOverlayBox(
                                 val minLeftPx = with(density) { margin.dp.toPx() }
                                 val maxLeftPx = with(density) { (areaW - widthDp - margin).coerceAtLeast(margin).dp.toPx() }
                                 val minTopPx = with(density) { margin.dp.toPx() }
-                                val maxTopPx = with(density) { (areaH - heightDp - bottomMargin).coerceAtLeast(margin).dp.toPx() }
+                                val maxTopPx = with(density) { (areaH - heightDp - margin).coerceAtLeast(margin).dp.toPx() }
                                 detectDragGestures(
                                     onDragStart = { startOffset ->
                                         isDragging = true
@@ -929,7 +933,7 @@ private fun ChatOverlayBox(
                                             val newW = (widthDp - dx).coerceIn(minW, maxW)
                                             val newH = (heightDp - dy).coerceIn(minH, maxH)
                                             leftDp = (rightEdge - newW).coerceIn(margin, (areaW - newW - margin).coerceAtLeast(margin))
-                                            topDp = (bottomEdge - newH).coerceIn(margin, (areaH - newH - bottomMargin).coerceAtLeast(margin))
+                                            topDp = (bottomEdge - newH).coerceIn(margin, (areaH - newH - margin).coerceAtLeast(margin))
                                             widthDp = newW
                                             heightDp = newH
                                         }
@@ -970,62 +974,6 @@ private fun ChatOverlayBox(
                     },
                     onPrefsChanged = onPrefsChanged,
                 )
-            }
-
-            // Bottom-right corner resize handle (shown when tapped/active, drag to resize)
-            if (chromeVisible || isDragging) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC0A0A0D))
-                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
-                        .onGloballyPositioned { resizeBrCoords = it }
-                        .pointerInput(areaW, areaH) {
-                            var lastRoot: Offset? = null
-                            detectDragGestures(
-                                onDragStart = { startOffset ->
-                                    isDragging = true
-                                    chromeTick++
-                                    lastRoot = resizeBrCoords?.localToRoot(startOffset)
-                                },
-                                onDragEnd = {
-                                    isDragging = false
-                                    lastRoot = null
-                                    saveGeometry()
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    lastRoot = null
-                                    saveGeometry()
-                                },
-                            ) { change, _ ->
-                                change.consume()
-                                val coords = resizeBrCoords ?: return@detectDragGestures
-                                val curRoot = coords.localToRoot(change.position)
-                                val prev = lastRoot
-                                lastRoot = curRoot
-                                if (prev != null) {
-                                    val dx = with(density) { (curRoot.x - prev.x).toDp().value }
-                                    val dy = with(density) { (curRoot.y - prev.y).toDp().value }
-                                    val maxAllowW = (areaW - leftDp - margin).coerceAtLeast(minW).coerceAtMost(maxW)
-                                    val maxAllowH = (areaH - topDp - bottomMargin).coerceAtLeast(minH).coerceAtMost(maxH)
-                                    widthDp = (widthDp + dx).coerceIn(minW, maxAllowW)
-                                    heightDp = (heightDp + dy).coerceIn(minH, maxAllowH)
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.OpenInFull,
-                        contentDescription = "Resize chat overlay",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
             }
         }
     }
