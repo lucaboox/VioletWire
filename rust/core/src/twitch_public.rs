@@ -1,9 +1,19 @@
 //! Public (anonymous) Twitch GraphQL queries for Browse and Search when signed out.
 
 use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::helix::{CategoryItem, CategoryPage, ChannelItem, SearchResults, StreamPage};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelLiveMeta {
+    pub live: bool,
+    pub title: String,
+    pub game_name: String,
+    pub viewer_count: Option<u64>,
+    pub started_at: String,
+}
 
 const WEB_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
@@ -262,15 +272,23 @@ pub fn search(agent: &ureq::Agent, query_text: &str) -> Result<SearchResults> {
 
 /// Returns the live viewer count for a Twitch channel, or `None` if offline.
 pub fn channel_viewers(agent: &ureq::Agent, login: &str) -> Result<Option<u64>> {
+    Ok(channel_meta(agent, login)?.viewer_count)
+}
+
+/// Returns live stream metadata (title, game, viewers, start time) for a Twitch channel.
+pub fn channel_meta(agent: &ureq::Agent, login: &str) -> Result<ChannelLiveMeta> {
     let login = login.trim().to_ascii_lowercase();
     if !crate::is_login(&login) {
-        return Ok(None);
+        return Ok(ChannelLiveMeta::default());
     }
     let query = r#"
         query ($login: String!) {
             user(login: $login) {
                 stream {
+                    title
                     viewersCount
+                    createdAt
+                    game { name }
                 }
             }
         }
@@ -279,5 +297,15 @@ pub fn channel_viewers(agent: &ureq::Agent, login: &str) -> Result<Option<u64>> 
         agent,
         &serde_json::json!({ "query": query, "variables": { "login": login } }),
     )?;
-    Ok(reply["data"]["user"]["stream"]["viewersCount"].as_u64())
+    let stream = &reply["data"]["user"]["stream"];
+    if stream.is_null() {
+        return Ok(ChannelLiveMeta::default());
+    }
+    Ok(ChannelLiveMeta {
+        live: true,
+        title: stream["title"].as_str().unwrap_or_default().to_owned(),
+        game_name: stream["game"]["name"].as_str().unwrap_or_default().to_owned(),
+        viewer_count: stream["viewersCount"].as_u64(),
+        started_at: stream["createdAt"].as_str().unwrap_or_default().to_owned(),
+    })
 }

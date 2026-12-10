@@ -298,6 +298,29 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_channelViewers(
     respond(&mut env, result)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_channelMeta(
+    mut env: JNIEnv,
+    _class: JClass,
+    platform: JString,
+    channel: JString,
+) -> jstring {
+    let plat = get_str(&mut env, platform);
+    let ch = get_str(&mut env, channel);
+    let result = if plat.eq_ignore_ascii_case("kick") {
+        kick::channel(&kick::agent(), &ch).map(|info| twitch_public::ChannelLiveMeta {
+            live: info.live,
+            title: info.title,
+            game_name: info.game_name,
+            viewer_count: info.live.then_some(info.viewer_count),
+            started_at: info.started_at,
+        })
+    } else {
+        twitch_public::channel_meta(&http_agent(), &ch)
+    };
+    respond(&mut env, result)
+}
+
 // ----- Live Chat & Third-Party Emotes --------------------------------------
 
 #[unsafe(no_mangle)]

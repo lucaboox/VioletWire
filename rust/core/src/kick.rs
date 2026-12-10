@@ -21,6 +21,7 @@ pub struct KickChannelInfo {
     pub title: String,
     pub game_name: String,
     pub viewer_count: u64,
+    pub started_at: String,
     pub playback_url: Option<String>,
 }
 
@@ -83,6 +84,10 @@ pub fn channel(agent: &ureq::Agent, slug: &str) -> Result<KickChannelInfo> {
         .unwrap_or_default()
         .to_owned();
     let viewer_count = livestream["viewer_count"].as_u64().unwrap_or(0);
+    let started_at = livestream["created_at"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let playback_url = data["playback_url"]
         .as_str()
         .filter(|u| u.starts_with("https://"))
@@ -99,6 +104,7 @@ pub fn channel(agent: &ureq::Agent, slug: &str) -> Result<KickChannelInfo> {
         title,
         game_name,
         viewer_count,
+        started_at,
         playback_url,
     })
 }

@@ -2,35 +2,51 @@ package com.violetwire.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.violetwire.app.R
 import com.violetwire.app.core.*
 import com.violetwire.app.ui.theme.VwColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val QUALITY_OPTIONS = listOf(
-    "best" to "Auto (Best)",
+    "best" to "Auto",
     "1080p60" to "1080p60",
     "1080p" to "1080p",
     "720p60" to "720p60",
     "720p" to "720p",
     "480p" to "480p",
     "360p" to "360p",
-    "audio_only" to "Audio only",
+    "audio_only" to "Audio",
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -46,6 +62,17 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var deviceCode by remember { mutableStateOf<DeviceCode?>(null) }
     var authStatus by remember { mutableStateOf<String?>(null) }
+
+    val appVersion = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifEmpty { "0.3.4" }
+    }
+
+    val cardBg = if (prefs.oledMode) Color(0xFF0A0A0D) else Color(0xFF121216)
+    val recessedBg = if (prefs.oledMode) Color(0xFF050507) else Color(0xFF0B0B0F)
+    val borderCol = if (prefs.oledMode) Color(0xFF1D1D24) else Color(0xFF23232B)
+    val pillBg = Color(0xFF1E1E26)
 
     LaunchedEffect(deviceCode?.deviceCode) {
         val dc = deviceCode ?: return@LaunchedEffect
@@ -73,293 +100,584 @@ fun SettingsScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = VwColors.Text)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Text(
+                "Settings",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = VwColors.Text,
+            )
 
-        // 1. Account
-        SettingsCard("Account") {
-            if (session != null) {
-                Text(
-                    "Signed in to Twitch as ${session.identity.login}",
-                    color = VwColors.TwitchPurple,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            VioletWireCore.revokeToken(session.token.accessToken)
-                            onSessionChanged(null)
-                            authStatus = "Signed out."
+            // 1. Account
+            SettingsSection(
+                title = "Account",
+                icon = Icons.Default.Person,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                if (session != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(VwColors.Primary.copy(alpha = 0.18f))
+                                .border(1.dp, VwColors.Primary.copy(alpha = 0.4f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_twitch),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                    },
-                ) {
-                    Text("Sign out")
-                }
-            } else if (deviceCode != null) {
-                val dc = deviceCode!!
-                Text("Enter this code on Twitch:", fontSize = 13.sp, color = VwColors.TextSecondary)
-                Text(
-                    dc.userCode,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = VwColors.VioletHover,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                session.identity.login,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VwColors.Text,
+                            )
+                            Text(
+                                "Connected to Twitch",
+                                fontSize = 12.sp,
+                                color = VwColors.TextDim,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    VioletWireCore.revokeToken(session.token.accessToken)
+                                    onSessionChanged(null)
+                                    authStatus = "Signed out."
+                                }
+                            },
+                            border = BorderStroke(1.dp, borderCol),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text("Sign out", fontSize = 12.5.sp, color = VwColors.TextSecondary)
+                        }
+                    }
+                } else if (deviceCode != null) {
+                    val dc = deviceCode!!
+                    Text(
+                        "Enter this code on twitch.tv/activate:",
+                        fontSize = 13.sp,
+                        color = VwColors.TextSecondary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(recessedBg)
+                            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            dc.userCode,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 3.sp,
+                            color = VwColors.VioletHover,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(dc.userCode))
+                                val uri = Uri.parse(dc.verificationUri)
+                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Copy & Open Twitch", fontSize = 13.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { deviceCode = null },
+                            border = BorderStroke(1.dp, borderCol),
+                        ) {
+                            Text("Cancel", fontSize = 13.sp, color = VwColors.TextSecondary)
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(pillBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_twitch),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Twitch Account",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VwColors.Text,
+                            )
+                            Text(
+                                "Sign in for followed channels, chat, and sub emotes.",
+                                fontSize = 12.sp,
+                                color = VwColors.TextDim,
+                            )
+                        }
+                    }
                     Button(
                         onClick = {
-                            clipboard.setText(AnnotatedString(dc.userCode))
-                            val uri = Uri.parse(dc.verificationUri)
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            scope.launch {
+                                authStatus = null
+                                VioletWireCore.startDeviceFlow()
+                                    .onSuccess { deviceCode = it }
+                                    .onFailure { authStatus = it.message }
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Copy & Open Twitch")
-                    }
-                    OutlinedButton(onClick = { deviceCode = null }) {
-                        Text("Cancel")
+                        Text("Sign in with Twitch", fontWeight = FontWeight.SemiBold)
                     }
                 }
-            } else {
+                authStatus?.let {
+                    Text(it, fontSize = 12.sp, color = VwColors.TextDim)
+                }
+            }
+
+            // 2. Playback
+            SettingsSection(
+                title = "Playback",
+                icon = Icons.Default.PlayCircle,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Default stream quality",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VwColors.Text,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((value, label) in QUALITY_OPTIONS) {
+                            val selected = prefs.defaultQuality == value
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) VwColors.Primary else recessedBg)
+                                    .border(
+                                        1.dp,
+                                        if (selected) VwColors.VioletHover.copy(alpha = 0.5f) else borderCol,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable { onPrefsChanged(prefs.copy(defaultQuality = value)) }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) Color.White else VwColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Low-latency mode",
+                    subtitle = "Stay closer to live using HLS prefetch segments.",
+                    checked = prefs.lowLatency,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(lowLatency = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Auto Picture-in-Picture",
+                    subtitle = "Shrink the stream into PiP when leaving the app.",
+                    checked = prefs.autoPip,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(autoPip = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Keep screen awake",
+                    subtitle = "Prevent the display from sleeping while watching.",
+                    checked = prefs.keepScreenOn,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(keepScreenOn = it)) },
+                )
+            }
+
+            // 3. Chat
+            SettingsSection(
+                title = "Chat",
+                icon = Icons.AutoMirrored.Filled.Chat,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                SettingSlider(
+                    title = "Chat font size",
+                    valueText = "${prefs.chatFontSizeSp.toInt()} sp",
+                    value = prefs.chatFontSizeSp,
+                    valueRange = 11f..20f,
+                    pillBg = pillBg,
+                    onValueChange = { onPrefsChanged(prefs.copy(chatFontSizeSp = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Chat timestamps",
+                    subtitle = "Show the sent time beside each message.",
+                    checked = prefs.showTimestamps,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(showTimestamps = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Chat badges",
+                    subtitle = "Show subscriber, moderator, and VIP badges.",
+                    checked = prefs.showBadges,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(showBadges = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Third-party emotes",
+                    subtitle = "Load 7TV, BetterTTV, and FrankerFaceZ emotes.",
+                    checked = prefs.thirdPartyEmotes,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(thirdPartyEmotes = it)) },
+                )
+            }
+
+            // 4. Fold & Overlay Layout
+            SettingsSection(
+                title = "Fold & Overlay Layout",
+                icon = Icons.Default.Layers,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Chat placement",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VwColors.Text,
+                    )
+                    SegmentedSelector(
+                        options = ChatLayoutMode.entries.map { mode ->
+                            mode to when (mode) {
+                                ChatLayoutMode.AUTO -> "Auto"
+                                ChatLayoutMode.SIDE -> "Side"
+                                ChatLayoutMode.BOTTOM -> "Bottom"
+                            }
+                        },
+                        selected = prefs.chatLayoutMode,
+                        trackBg = recessedBg,
+                        borderCol = borderCol,
+                        onSelect = { onPrefsChanged(prefs.copy(chatLayoutMode = it)) },
+                    )
+                    Text(
+                        text = when (prefs.chatLayoutMode) {
+                            ChatLayoutMode.AUTO -> "Bottom in portrait, beside the stream in landscape."
+                            ChatLayoutMode.SIDE -> "Always keep chat beside the video."
+                            ChatLayoutMode.BOTTOM -> "Always keep chat below the video."
+                        },
+                        fontSize = 12.sp,
+                        color = VwColors.TextDim,
+                    )
+                }
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "Chat on left side",
+                    subtitle = "Place side-by-side chat on the left instead of the right.",
+                    checked = prefs.chatOnLeft,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(chatOnLeft = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSlider(
+                    title = "Side chat width",
+                    valueText = "${prefs.sideChatWidthDp.toInt()} dp",
+                    value = prefs.sideChatWidthDp,
+                    valueRange = 240f..440f,
+                    pillBg = pillBg,
+                    onValueChange = { onPrefsChanged(prefs.copy(sideChatWidthDp = it)) },
+                )
+                HorizontalDivider(color = borderCol)
+                SettingSlider(
+                    title = "Chat overlay opacity",
+                    valueText = "${prefs.chatOverlayOpacity}%",
+                    value = prefs.chatOverlayOpacity.toFloat(),
+                    valueRange = 20f..100f,
+                    pillBg = pillBg,
+                    onValueChange = {
+                        onPrefsChanged(prefs.copy(chatOverlayOpacity = it.toInt().coerceIn(20, 100)))
+                    },
+                )
+                if (prefs.chatOverlayLeftDp >= 0f || prefs.chatOverlayTopDp >= 0f) {
+                    HorizontalDivider(color = borderCol)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(pillBg)
+                            .clickable {
+                                onPrefsChanged(
+                                    prefs.copy(
+                                        chatOverlayLeftDp = -1f,
+                                        chatOverlayTopDp = -1f,
+                                        chatOverlayWidthDp = 300f,
+                                        chatOverlayHeightDp = 360f,
+                                    ),
+                                )
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Reset chat overlay position & size",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = VwColors.TextSecondary,
+                        )
+                    }
+                }
+            }
+
+            // 5. Appearance
+            SettingsSection(
+                title = "Appearance",
+                icon = Icons.Default.Palette,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Stream & category cards",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = VwColors.Text,
+                    )
+                    SegmentedSelector(
+                        options = FeedLayoutMode.entries.map { it to it.label },
+                        selected = prefs.feedLayoutMode,
+                        trackBg = recessedBg,
+                        borderCol = borderCol,
+                        onSelect = { onPrefsChanged(prefs.copy(feedLayoutMode = it)) },
+                    )
+                    Text(
+                        text = if (prefs.feedLayoutMode == FeedLayoutMode.LARGE) {
+                            "Large thumbnails with desktop-style cards across Home, Browse, and Search."
+                        } else {
+                            "Compact horizontal rows across Home, Browse, and Search."
+                        },
+                        fontSize = 12.sp,
+                        color = VwColors.TextDim,
+                    )
+                }
+                HorizontalDivider(color = borderCol)
+                SettingSwitch(
+                    title = "OLED true-black mode",
+                    subtitle = "Use pure #000000 backgrounds across VioletWire.",
+                    checked = prefs.oledMode,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(oledMode = it)) },
+                )
+            }
+
+            // 6. About
+            SettingsSection(
+                title = "About",
+                icon = Icons.Default.Info,
+                cardBg = cardBg,
+                borderCol = borderCol,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "VioletWire Android",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.5.sp,
+                        color = VwColors.Text,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            "v$appVersion",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VwColors.TextSecondary,
+                        )
+                    }
+                }
                 Text(
-                    "Official Twitch Device Code OAuth. No passwords or browser cookies.",
+                    "Shared Rust core for Twitch & Kick stream resolution, ad-filtering HLS relay, and live chat + Media3 ExoPlayer.",
                     fontSize = 12.sp,
                     color = VwColors.TextDim,
                 )
-                Button(
-                    onClick = {
-                        scope.launch {
-                            authStatus = null
-                            VioletWireCore.startDeviceFlow()
-                                .onSuccess { deviceCode = it }
-                                .onFailure { authStatus = it.message }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
-                ) {
-                    Text("Sign in with Twitch")
-                }
             }
-            authStatus?.let {
-                Text(it, fontSize = 12.sp, color = VwColors.TextDim)
-            }
-        }
 
-        // 2. Playback
-        SettingsCard("Playback") {
-            Text("Default stream quality", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for ((value, label) in QUALITY_OPTIONS) {
-                    FilterChip(
-                        selected = prefs.defaultQuality == value,
-                        onClick = { onPrefsChanged(prefs.copy(defaultQuality = value)) },
-                        label = { Text(label, fontSize = 12.sp) },
-                    )
-                }
-            }
-            SettingSwitch(
-                title = "Low latency mode",
-                subtitle = "Stay closer to live with HLS prefetch segments.",
-                checked = prefs.lowLatency,
-                onCheckedChange = { onPrefsChanged(prefs.copy(lowLatency = it)) },
-            )
-            SettingSwitch(
-                title = "Auto Picture-in-Picture",
-                subtitle = "Shrink the stream into PiP when leaving the app.",
-                checked = prefs.autoPip,
-                onCheckedChange = { onPrefsChanged(prefs.copy(autoPip = it)) },
-            )
-            SettingSwitch(
-                title = "Keep screen awake",
-                subtitle = "Prevent the display from sleeping while watching.",
-                checked = prefs.keepScreenOn,
-                onCheckedChange = { onPrefsChanged(prefs.copy(keepScreenOn = it)) },
-            )
-            SettingSwitch(
-                title = "Show stream stats badge",
-                subtitle = "Show resolution and filtered ad count in the player header.",
-                checked = prefs.showStreamStats,
-                onCheckedChange = { onPrefsChanged(prefs.copy(showStreamStats = it)) },
-            )
-        }
-
-        // 3. Chat & Foldable Layout
-        SettingsCard("Chat & Fold Layout") {
-            Text("Chat layout", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for (mode in ChatLayoutMode.entries) {
-                    FilterChip(
-                        selected = prefs.chatLayoutMode == mode,
-                        onClick = { onPrefsChanged(prefs.copy(chatLayoutMode = mode)) },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-            SettingSwitch(
-                title = "Chat on left side",
-                subtitle = "When showing chat beside video (unfolded or landscape), place it on the left.",
-                checked = prefs.chatOnLeft,
-                onCheckedChange = { onPrefsChanged(prefs.copy(chatOnLeft = it)) },
-            )
-            Column {
-                Text(
-                    "Side chat width (${prefs.sideChatWidthDp.toInt()} dp)",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = VwColors.Text,
-                )
-                Slider(
-                    value = prefs.sideChatWidthDp,
-                    onValueChange = { onPrefsChanged(prefs.copy(sideChatWidthDp = it)) },
-                    valueRange = 240f..440f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VwColors.Violet,
-                        activeTrackColor = VwColors.Violet,
-                    ),
-                )
-            }
-            Column {
-                Text(
-                    "Chat font size (${prefs.chatFontSizeSp.toInt()} sp)",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = VwColors.Text,
-                )
-                Slider(
-                    value = prefs.chatFontSizeSp,
-                    onValueChange = { onPrefsChanged(prefs.copy(chatFontSizeSp = it)) },
-                    valueRange = 11f..20f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VwColors.Violet,
-                        activeTrackColor = VwColors.Violet,
-                    ),
-                )
-            }
-            SettingSwitch(
-                title = "Chat timestamps",
-                subtitle = "Show the sent time beside each message.",
-                checked = prefs.showTimestamps,
-                onCheckedChange = { onPrefsChanged(prefs.copy(showTimestamps = it)) },
-            )
-            SettingSwitch(
-                title = "Chat badges",
-                subtitle = "Show subscriber, moderator, and VIP badges.",
-                checked = prefs.showBadges,
-                onCheckedChange = { onPrefsChanged(prefs.copy(showBadges = it)) },
-            )
-            SettingSwitch(
-                title = "Third-party emotes",
-                subtitle = "Load 7TV, BetterTTV, and FrankerFaceZ emotes in chat.",
-                checked = prefs.thirdPartyEmotes,
-                onCheckedChange = { onPrefsChanged(prefs.copy(thirdPartyEmotes = it)) },
-            )
-            Column {
-                Text(
-                    "Chat overlay opacity (${prefs.chatOverlayOpacity}%)",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = VwColors.Text,
-                )
-                Slider(
-                    value = prefs.chatOverlayOpacity.toFloat(),
-                    onValueChange = { onPrefsChanged(prefs.copy(chatOverlayOpacity = it.toInt().coerceIn(20, 100))) },
-                    valueRange = 20f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VwColors.Violet,
-                        activeTrackColor = VwColors.Violet,
-                    ),
-                )
-            }
-            if (prefs.chatOverlayLeftDp >= 0f || prefs.chatOverlayTopDp >= 0f) {
-                OutlinedButton(
-                    onClick = {
-                        onPrefsChanged(
-                            prefs.copy(
-                                chatOverlayLeftDp = -1f,
-                                chatOverlayTopDp = -1f,
-                                chatOverlayWidthDp = 300f,
-                                chatOverlayHeightDp = 360f,
-                            ),
-                        )
-                    },
-                ) {
-                    Text("Reset chat overlay position")
-                }
-            }
-        }
-
-        // 4. Appearance
-        SettingsCard("Appearance") {
-            Text("Stream & category layout", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for (mode in FeedLayoutMode.entries) {
-                    FilterChip(
-                        selected = prefs.feedLayoutMode == mode,
-                        onClick = { onPrefsChanged(prefs.copy(feedLayoutMode = mode)) },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-            Text(
-                text = if (prefs.feedLayoutMode == FeedLayoutMode.LARGE) {
-                    "Large thumbnails with desktop-style cards across Home, Browse, and Search."
-                } else {
-                    "Compact horizontal rows across Home, Browse, and Search."
-                },
-                fontSize = 12.sp,
-                color = VwColors.TextDim,
-            )
-            SettingSwitch(
-                title = "OLED true-black mode",
-                subtitle = "Use #000000 backgrounds across VioletWire.",
-                checked = prefs.oledMode,
-                onCheckedChange = { onPrefsChanged(prefs.copy(oledMode = it)) },
-            )
-        }
-
-        // 5. About
-        SettingsCard("About") {
-            Text("VioletWire Android 0.3.4-alpha.29", fontWeight = FontWeight.SemiBold, color = VwColors.Text)
-            Text(
-                "Shared Rust core (violetwire-core) for Twitch/Kick resolution, ad-filtering HLS relay, and live IRC/Pusher chat + Media3 ExoPlayer.",
-                fontSize = 12.sp,
-                color = VwColors.TextDim,
-            )
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-private fun SettingsCard(
+private fun SettingsSection(
     title: String,
+    icon: ImageVector,
+    cardBg: Color,
+    borderCol: Color,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = VwColors.Text)
-            content()
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = VwColors.TextDim,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                title.uppercase(),
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                letterSpacing = 0.8.sp,
+                color = VwColors.TextDim,
+            )
         }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = cardBg,
+            tonalElevation = 0.dp,
+            border = BorderStroke(1.dp, borderCol),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> SegmentedSelector(
+    options: List<Pair<T, String>>,
+    selected: T,
+    trackBg: Color,
+    borderCol: Color,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(trackBg)
+            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for ((value, label) in options) {
+            val active = value == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (active) VwColors.Primary else Color.Transparent)
+                    .clickable { onSelect(value) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) Color.White else VwColors.TextDim,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSlider(
+    title: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    pillBg: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    valueText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = VwColors.TextSecondary,
+                )
+            }
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = VwColors.Primary,
+                inactiveTrackColor = Color(0xFF2D2D36),
+            ),
+        )
     }
 }
 
@@ -371,7 +689,10 @@ private fun SettingSwitch(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -382,7 +703,13 @@ private fun SettingSwitch(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VwColors.Violet),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = VwColors.Primary,
+                uncheckedThumbColor = Color(0xFFA1A1AA),
+                uncheckedTrackColor = Color(0xFF27272E),
+                uncheckedBorderColor = Color(0xFF3F3F46),
+            ),
         )
     }
 }

@@ -47,6 +47,7 @@ object NativeCore {
     external fun stopRelay(sessionId: Long)
     external fun relayStatus(sessionId: Long): String
     external fun channelViewers(platform: String, channel: String): String
+    external fun channelMeta(platform: String, channel: String): String
 
     external fun startChat(platform: String, channel: String): Long
     external fun pollChat(sessionId: Long): String
@@ -146,6 +147,15 @@ data class RelayStatus(
     @SerialName("ad_break") val adBreak: Boolean = false,
     @SerialName("ads_skipped") val adsSkipped: Int = 0,
     val ended: Boolean = false,
+)
+
+@Serializable
+data class ChannelLiveMeta(
+    val live: Boolean = false,
+    val title: String = "",
+    @SerialName("game_name") val gameName: String = "",
+    @SerialName("viewer_count") val viewerCount: Long? = null,
+    @SerialName("started_at") val startedAt: String = "",
 )
 
 @Serializable
@@ -291,6 +301,10 @@ object VioletWireCore {
 
     suspend fun channelViewers(platform: String, channel: String): Long? = withContext(Dispatchers.IO) {
         unwrap<Long?>(NativeCore.channelViewers(platform, channel)).getOrNull()
+    }
+
+    suspend fun channelMeta(platform: String, channel: String): ChannelLiveMeta? = withContext(Dispatchers.IO) {
+        unwrap<ChannelLiveMeta>(NativeCore.channelMeta(platform, channel)).getOrNull()
     }
 
     fun startChat(platform: String, channel: String): Long = NativeCore.startChat(platform, channel)

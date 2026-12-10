@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Layers
@@ -52,6 +54,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -97,7 +101,8 @@ fun PlayerScreen(
     var quickSettingsOpen by remember { mutableStateOf(false) }
     var chatVisible by remember { mutableStateOf(true) }
     var overlayChat by remember { mutableStateOf(false) }
-    var viewerCount by remember(platform, channel) { mutableStateOf<Long?>(null) }
+    var streamMeta by remember(platform, channel) { mutableStateOf<ChannelLiveMeta?>(null) }
+    var uptimeTick by remember(platform, channel) { mutableIntStateOf(0) }
     var isPaused by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -222,8 +227,18 @@ fun PlayerScreen(
 
     LaunchedEffect(platform, channel) {
         while (true) {
-            viewerCount = VioletWireCore.channelViewers(platform, channel)
+            VioletWireCore.channelMeta(platform, channel)?.let { meta ->
+                streamMeta = meta
+            }
             delay(45_000)
+        }
+    }
+
+    LaunchedEffect(streamMeta?.startedAt, isOffline) {
+        if (isOffline || streamMeta?.startedAt.isNullOrBlank()) return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            uptimeTick++
         }
     }
 
@@ -379,15 +394,16 @@ fun PlayerScreen(
             // Custom VioletWire Live Overlay Controls (tap video to show, auto-hides)
             // Also stays accessible on error/offline so Back/Settings remain reachable.
             if (controlsVisible && !inPipMode) {
-                // Top gradient bar: Back + Quality icon (no text) + Streamer Name on left;
-                // Side/Bottom layout + Quick Settings on right.
+                // Top gradient bar: Back + Name / Game / Title on left; Quality + Settings on right.
+                val streamTitle = streamMeta?.title.orEmpty()
+                val streamGame = streamMeta?.gameName.orEmpty()
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xD8000000), Color.Transparent),
+                                listOf(Color(0xE0000000), Color.Transparent),
                             ),
                         )
                         .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -406,17 +422,46 @@ fun PlayerScreen(
                             tint = Color.White,
                         )
                     }
-                    Text(
-                        text = displayName,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 4.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = displayName,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (streamGame.isNotEmpty() && !isOffline) {
+                                Text(
+                                    text = "· $streamGame",
+                                    color = Color(0xFFD4D4D8),
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                        if (streamTitle.isNotEmpty() && !isOffline) {
+                            Text(
+                                text = streamTitle,
+                                color = Color(0xFFE4E4E7),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             controlsInteractionTick++
@@ -446,7 +491,11 @@ fun PlayerScreen(
                     }
                 }
 
-                // Bottom gradient bar: LIVE + viewers on left; PiP, Overlay, Chat, Fullscreen (far right) on right.
+                // Bottom gradient bar: red dot + viewers + uptime on left; PiP, Overlay, Chat, Fullscreen on right.
+                val viewerCount = streamMeta?.viewerCount
+                val uptimeText = remember(streamMeta?.startedAt, uptimeTick) {
+                    streamMeta?.startedAt?.let { formatUptime(it) }
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -478,19 +527,26 @@ fun PlayerScreen(
                                 .clip(CircleShape)
                                 .background(if (isOffline) Color(0xFF71717A) else VwColors.LiveRed),
                         )
-                        Text(
-                            text = if (isOffline) "OFFLINE" else "LIVE",
-                            color = if (isOffline) Color(0xFFD4D4D8) else Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (!isOffline && viewerCount != null) {
+                        if (isOffline) {
                             Text(
-                                text = "· ${compactCount(viewerCount!!)} viewers",
-                                color = Color(0xFFE4E4E7),
+                                text = "OFFLINE",
+                                color = Color(0xFFD4D4D8),
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.Bold,
                             )
+                        } else {
+                            val liveInfo = buildList {
+                                if (viewerCount != null) add(compactCount(viewerCount))
+                                if (uptimeText != null) add(uptimeText)
+                            }.joinToString(" · ")
+                            if (liveInfo.isNotEmpty()) {
+                                Text(
+                                    text = liveInfo,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
 
@@ -665,42 +721,81 @@ fun PlayerScreen(
 
     if (qualitySheetOpen) {
         val qualities = listOf("best") + (playback?.qualities.orEmpty().filter { it != "best" })
-        AlertDialog(
+        val sheetBg = if (prefs.oledMode) Color(0xFF0A0A0D) else Color(0xFF121216)
+        val itemSelectedBg = Color(0xFF23232B)
+        Dialog(
             onDismissRequest = { qualitySheetOpen = false },
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text("Stream Quality", color = VwColors.Text, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.86f)
+                    .widthIn(max = 360.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = sheetBg,
+                tonalElevation = 0.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF27272E)),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Stream Quality",
+                            color = VwColors.Text,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        IconButton(
+                            onClick = { qualitySheetOpen = false },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = VwColors.TextDim,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF202026))
+                    Spacer(Modifier.height(2.dp))
                     for (q in qualities) {
                         val active = q == selectedQuality || (q == "best" && selectedQuality == "best")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) VwColors.Primary.copy(alpha = 0.25f) else Color.Transparent)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) itemSelectedBg else Color.Transparent)
                                 .clickable {
                                     qualitySheetOpen = false
                                     loadStream(q)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
                                 text = if (q == "best") "Auto (Best)" else q,
-                                color = if (active) VwColors.VioletHover else VwColors.Text,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                color = if (active) Color.White else VwColors.TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             )
                             if (active) {
-                                Text("Active", fontSize = 11.sp, color = VwColors.VioletHover)
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Active",
+                                    tint = VwColors.VioletHover,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { qualitySheetOpen = false }) { Text("Close") }
-            },
-        )
+            }
+        }
     }
 
     if (quickSettingsOpen) {
@@ -782,7 +877,7 @@ private fun ChatOverlayBox(
             controlsVisible -> 56f
             else -> margin
         }
-        val activeTopReserve = if (controlsVisible && keyboardDp == 0f) 48f else margin
+        val activeTopReserve = if (controlsVisible && keyboardDp == 0f) 64f else margin
         val usableH = (areaH - activeBottomReserve - activeTopReserve).coerceAtLeast(120f)
         val renderHeightDp = heightDp.coerceAtMost(usableH)
         val renderTopDp = topDp.coerceIn(
@@ -979,7 +1074,6 @@ private fun ChatOverlayBox(
     }
 }
 
-@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickSettingsDialog(
     prefs: AppPrefs,
@@ -988,151 +1082,279 @@ private fun QuickSettingsDialog(
     onPrefsChanged: (AppPrefs) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        title = { Text("Stream Settings", color = VwColors.Text, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Chat Overlay", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VwColors.VioletHover)
-                QuickToggleRow(
-                    title = "Chat overlay over video",
-                    checked = overlayChat,
-                    onCheckedChange = onOverlayChatChanged,
-                )
-                Column {
-                    Text(
-                        "Overlay opacity (${prefs.chatOverlayOpacity}%)",
-                        fontSize = 13.sp,
-                        color = VwColors.Text,
-                    )
-                    Slider(
-                        value = prefs.chatOverlayOpacity.toFloat(),
-                        onValueChange = { onPrefsChanged(prefs.copy(chatOverlayOpacity = it.toInt().coerceIn(20, 100))) },
-                        valueRange = 20f..100f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = VwColors.Violet,
-                            activeTrackColor = VwColors.Violet,
-                        ),
-                    )
-                }
-                if (prefs.chatOverlayLeftDp >= 0f || prefs.chatOverlayTopDp >= 0f) {
-                    OutlinedButton(
-                        onClick = {
-                            onPrefsChanged(
-                                prefs.copy(
-                                    chatOverlayLeftDp = -1f,
-                                    chatOverlayTopDp = -1f,
-                                    chatOverlayWidthDp = 300f,
-                                    chatOverlayHeightDp = 360f,
-                                ),
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Reset overlay position", fontSize = 12.sp)
-                    }
-                }
+    val sheetBg = if (prefs.oledMode) Color(0xFF0A0A0D) else Color(0xFF121216)
+    val cardBg = if (prefs.oledMode) Color(0xFF111115) else Color(0xFF18181E)
+    val borderCol = Color(0xFF26262E)
+    val pillBg = Color(0xFF23232C)
 
-                HorizontalDivider(color = VwColors.Border)
-                Text("Chat & Layout", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VwColors.VioletHover)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 440.dp)
+                .heightIn(max = 580.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = sheetBg,
+            tonalElevation = 0.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, borderCol),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    for (mode in ChatLayoutMode.entries) {
-                        FilterChip(
-                            selected = prefs.chatLayoutMode == mode,
-                            onClick = { onPrefsChanged(prefs.copy(chatLayoutMode = mode)) },
-                            label = {
-                                Text(
-                                    when (mode) {
-                                        ChatLayoutMode.AUTO -> "Auto"
-                                        ChatLayoutMode.SIDE -> "Side"
-                                        ChatLayoutMode.BOTTOM -> "Bottom"
-                                    },
-                                    fontSize = 12.sp,
-                                )
-                            },
+                    Text(
+                        "Stream Settings",
+                        color = VwColors.Text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = VwColors.TextDim,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
-                QuickToggleRow(
-                    title = "Chat on left side",
-                    checked = prefs.chatOnLeft,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(chatOnLeft = it)) },
-                )
-                Column {
-                    Text(
-                        "Chat font size (${prefs.chatFontSizeSp.toInt()} sp)",
-                        fontSize = 13.sp,
-                        color = VwColors.Text,
-                    )
-                    Slider(
-                        value = prefs.chatFontSizeSp,
-                        onValueChange = { onPrefsChanged(prefs.copy(chatFontSizeSp = it)) },
-                        valueRange = 11f..20f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = VwColors.Violet,
-                            activeTrackColor = VwColors.Violet,
-                        ),
-                    )
-                }
-                QuickToggleRow(
-                    title = "Chat timestamps",
-                    checked = prefs.showTimestamps,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(showTimestamps = it)) },
-                )
-                QuickToggleRow(
-                    title = "Chat badges",
-                    checked = prefs.showBadges,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(showBadges = it)) },
-                )
-                QuickToggleRow(
-                    title = "Third-party emotes (7TV/BTTV/FFZ)",
-                    checked = prefs.thirdPartyEmotes,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(thirdPartyEmotes = it)) },
-                )
+                HorizontalDivider(color = borderCol)
 
-                HorizontalDivider(color = VwColors.Border)
-                Text("Playback & Display", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VwColors.VioletHover)
-                QuickToggleRow(
-                    title = "Low-latency mode",
-                    checked = prefs.lowLatency,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(lowLatency = it)) },
-                )
-                QuickToggleRow(
-                    title = "Keep screen awake",
-                    checked = prefs.keepScreenOn,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(keepScreenOn = it)) },
-                )
-                QuickToggleRow(
-                    title = "Show stream stats",
-                    checked = prefs.showStreamStats,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(showStreamStats = it)) },
-                )
-                QuickToggleRow(
-                    title = "Auto Picture-in-Picture",
-                    checked = prefs.autoPip,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(autoPip = it)) },
-                )
-                QuickToggleRow(
-                    title = "OLED true-black mode",
-                    checked = prefs.oledMode,
-                    onCheckedChange = { onPrefsChanged(prefs.copy(oledMode = it)) },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Chat Overlay card
+                    QuickSectionCard("Chat Overlay", cardBg, borderCol) {
+                        QuickToggleRow(
+                            title = "Chat overlay over video",
+                            checked = overlayChat,
+                            onCheckedChange = onOverlayChatChanged,
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickSliderRow(
+                            title = "Overlay opacity",
+                            valueText = "${prefs.chatOverlayOpacity}%",
+                            value = prefs.chatOverlayOpacity.toFloat(),
+                            valueRange = 20f..100f,
+                            pillBg = pillBg,
+                            onValueChange = {
+                                onPrefsChanged(prefs.copy(chatOverlayOpacity = it.toInt().coerceIn(20, 100)))
+                            },
+                        )
+                        if (prefs.chatOverlayLeftDp >= 0f || prefs.chatOverlayTopDp >= 0f) {
+                            HorizontalDivider(color = borderCol)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(pillBg)
+                                    .clickable {
+                                        onPrefsChanged(
+                                            prefs.copy(
+                                                chatOverlayLeftDp = -1f,
+                                                chatOverlayTopDp = -1f,
+                                                chatOverlayWidthDp = 300f,
+                                                chatOverlayHeightDp = 360f,
+                                            ),
+                                        )
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "Reset overlay position & size",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = VwColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    // Chat & Layout card
+                    QuickSectionCard("Chat & Layout", cardBg, borderCol) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(sheetBg)
+                                .border(1.dp, borderCol, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            for (mode in ChatLayoutMode.entries) {
+                                val selected = prefs.chatLayoutMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) VwColors.Primary else Color.Transparent)
+                                        .clickable { onPrefsChanged(prefs.copy(chatLayoutMode = mode)) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = when (mode) {
+                                            ChatLayoutMode.AUTO -> "Auto"
+                                            ChatLayoutMode.SIDE -> "Side"
+                                            ChatLayoutMode.BOTTOM -> "Bottom"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) Color.White else VwColors.TextDim,
+                                    )
+                                }
+                            }
+                        }
+                        QuickToggleRow(
+                            title = "Chat on left side",
+                            checked = prefs.chatOnLeft,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(chatOnLeft = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickSliderRow(
+                            title = "Chat font size",
+                            valueText = "${prefs.chatFontSizeSp.toInt()} sp",
+                            value = prefs.chatFontSizeSp,
+                            valueRange = 11f..20f,
+                            pillBg = pillBg,
+                            onValueChange = { onPrefsChanged(prefs.copy(chatFontSizeSp = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "Chat timestamps",
+                            checked = prefs.showTimestamps,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(showTimestamps = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "Chat badges",
+                            checked = prefs.showBadges,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(showBadges = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "Third-party emotes (7TV/BTTV/FFZ)",
+                            checked = prefs.thirdPartyEmotes,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(thirdPartyEmotes = it)) },
+                        )
+                    }
+
+                    // Playback & Display card
+                    QuickSectionCard("Playback & Display", cardBg, borderCol) {
+                        QuickToggleRow(
+                            title = "Low-latency mode",
+                            checked = prefs.lowLatency,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(lowLatency = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "Keep screen awake",
+                            checked = prefs.keepScreenOn,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(keepScreenOn = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "Auto Picture-in-Picture",
+                            checked = prefs.autoPip,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(autoPip = it)) },
+                        )
+                        HorizontalDivider(color = borderCol)
+                        QuickToggleRow(
+                            title = "OLED true-black mode",
+                            checked = prefs.oledMode,
+                            onCheckedChange = { onPrefsChanged(prefs.copy(oledMode = it)) },
+                        )
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
-        },
-    )
+        }
+    }
+}
+
+@Composable
+private fun QuickSectionCard(
+    title: String,
+    cardBg: Color,
+    borderCol: Color,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title.uppercase(),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.7.sp,
+            color = VwColors.TextDim,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = cardBg,
+            tonalElevation = 0.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, borderCol),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSliderRow(
+    title: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    pillBg: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, fontSize = 13.5.sp, color = VwColors.Text)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(valueText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VwColors.TextSecondary)
+            }
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = VwColors.Primary,
+                inactiveTrackColor = Color(0xFF2D2D36),
+            ),
+        )
+    }
 }
 
 @Composable
@@ -1142,15 +1364,18 @@ private fun QuickToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = title,
-            fontSize = 13.sp,
+            fontSize = 13.5.sp,
             color = VwColors.Text,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
         )
         Switch(
             checked = checked,
@@ -1158,6 +1383,9 @@ private fun QuickToggleRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = VwColors.Primary,
+                uncheckedThumbColor = Color(0xFFA1A1AA),
+                uncheckedTrackColor = Color(0xFF27272E),
+                uncheckedBorderColor = Color(0xFF3F3F46),
             ),
         )
     }
