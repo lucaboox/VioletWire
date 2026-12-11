@@ -103,6 +103,8 @@ pub struct Root {
     changelog_task: Option<Task<()>>,
     /// This window's handle, to own the twitch.tv sign-in window.
     hwnd: Option<isize>,
+    #[cfg(windows)]
+    last_fullscreen: bool,
     /// Multistream's tiles, while it is open; `playing` is then empty.
     multi: Option<multi::Multi>,
     /// Kick channels opened this session, for the player header.
@@ -349,6 +351,8 @@ impl Root {
             changelog: crate::changelog::bundled(),
             changelog_task: None,
             hwnd: None,
+            #[cfg(windows)]
+            last_fullscreen: false,
             multi: None,
             kick_channels: Vec::new(),
             kick_followed: Vec::new(),
@@ -3031,6 +3035,16 @@ impl Render for Root {
             }));
         }
         let fullscreen = window.is_fullscreen() || self.probe_fullscreen;
+        #[cfg(windows)]
+        {
+            let real_fullscreen = window.is_fullscreen();
+            if real_fullscreen != self.last_fullscreen
+                && let Some(hwnd) = self.hwnd
+            {
+                self.last_fullscreen = real_fullscreen;
+                crate::platform::sync_fullscreen_window(hwnd, real_fullscreen);
+            }
+        }
         if self.channel_subscription.is_none() {
             self.channel_subscription = Some(cx.subscribe_in(
                 &self.channel_input,

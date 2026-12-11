@@ -27,7 +27,7 @@ sha2 = "0.10"
 # Windows Credential Manager, the same store Windows uses for its own sign-ins.
 keyring = { version = "3.6", features = ["windows-native"] }
 # A Job object ties Streamlink and FFmpeg to the app's lifetime.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Media_Audio", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Power"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Power"] }
 windows-core = "0.61"
 # WebView2 hosts the Kick and twitch.tv sign-in pages.
 wry = { version = "0.57.2", default-features = false }

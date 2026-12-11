@@ -5,6 +5,48 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Keeps Windows Explorer's taskbar in sync with true fullscreen vs. maximized
+/// state. While windowed/maximized we mark the HWND with `NonRudeHWND` so an
+/// auto-hidden taskbar can still slide up; when entering true fullscreen we
+/// remove `NonRudeHWND`, notify `ITaskbarList2::MarkFullscreenWindow`, and
+/// raise the window z-order so the taskbar stays hidden behind the video.
+#[cfg(windows)]
+pub fn sync_fullscreen_window(hwnd: isize, fullscreen: bool) {
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, RemovePropW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetPropW, SetWindowPos,
+    };
+    use windows::core::w;
+
+    let hwnd = HWND(hwnd as _);
+    // SAFETY: `hwnd` is this app's own top-level window handle; COM is already
+    // initialized on GPUI's UI thread.
+    unsafe {
+        if fullscreen {
+            let _ = RemovePropW(hwnd, w!("NonRudeHWND"));
+        } else {
+            let _ = SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        }
+        if let Ok(taskbar) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+            let _ = taskbar.HrInit();
+            let _ = taskbar.MarkFullscreenWindow(hwnd, fullscreen);
+        }
+        if fullscreen {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 /// Where preferences are kept: `%APPDATA%\VioletWireRust`, or
 /// `$XDG_CONFIG_HOME/violetwire` (`~/.config/violetwire`).
 pub fn config_dir() -> Option<PathBuf> {

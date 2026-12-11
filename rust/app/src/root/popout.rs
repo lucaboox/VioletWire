@@ -21,11 +21,24 @@ pub struct PlayerWindow {
     player: Entity<crate::player::Player>,
     root: WeakEntity<Root>,
     focus: FocusHandle,
+    #[cfg(windows)]
+    last_fullscreen: bool,
 }
 
 impl Render for PlayerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::set_scale(window.scale_factor());
+        #[cfg(windows)]
+        {
+            let real_fullscreen = window.is_fullscreen();
+            if real_fullscreen != self.last_fullscreen
+                && let Ok(handle) = wry::raw_window_handle::HasWindowHandle::window_handle(window)
+                && let wry::raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw()
+            {
+                self.last_fullscreen = real_fullscreen;
+                crate::platform::sync_fullscreen_window(handle.hwnd.get(), real_fullscreen);
+            }
+        }
         // Keys go to this window's player, as they do in the main window.
         if window.focused(cx).is_none() {
             window.focus(&self.focus);
@@ -168,7 +181,13 @@ impl Root {
                 true
             });
             let root = root_for_keys;
-            cx.new(|cx| PlayerWindow { player, root, focus: cx.focus_handle() })
+            cx.new(|cx| PlayerWindow {
+                player,
+                root,
+                focus: cx.focus_handle(),
+                #[cfg(windows)]
+                last_fullscreen: false,
+            })
         });
         match opened {
             Ok(handle) => {
