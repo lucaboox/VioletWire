@@ -4,6 +4,44 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.31] - 2026-12-10
+
+### Improvements
+
+- **Desktop player icons**: replaced the ambiguous Chat Overlay, Theater Mode,
+  and Pop-out Player icons with distinct stacked layers, widescreen chevrons,
+  and pop-out arrow icons.
+- **Desktop in-chat settings popover**: clicking the gear icon at the bottom of
+  chat now opens a quick-settings popover right above the composer (timestamps,
+  mention sound, dim deleted messages, chat on left, subscriber GIFs, font size,
+  emote size, overlay opacity, and recent messages), and **More chat settings**
+  opens directly to the Chat section.
+- **Android player metadata & redesigned settings**: the top-left video overlay
+  now displays the streamer's name, game/category, and stream title; the
+  bottom-left shows viewer count and live-ticking uptime without the `"LIVE"`
+  label; and Settings, Quick Settings, and Quality dialogs use sleek neutral
+  dark / OLED-aware cards with segmented selectors.
+- **Chat overlay usability**: added resize handles and player-controls clearance
+  on both Desktop and Android, smooth GPU-translated dragging on Android, and
+  auto-hiding overlay borders/composer when idle.
+
+### Fixes
+
+- **Kick thumbnails & profile pictures (Desktop & Android)**: allowed
+  `web.kick.com` stream thumbnails, fixed cache-bust query separators (`&t=`),
+  transcoded static WebP Kick avatars and category banners to PNG for GPUI, and
+  fixed Kick category banner and search profile/thumbnail parsing on Android.
+- **Windows fullscreen taskbar**: removed `NonRudeHWND` and notified
+  `ITaskbarList2::MarkFullscreenWindow` when entering true fullscreen so the
+  Windows taskbar hides cleanly behind the video (main window and pop-out
+  player).
+- **Desktop multi-monitor hover lock**: cleared the chat-edge reopen tab and
+  bottom player bar hover state when the cursor leaves the window onto another
+  monitor.
+- **Android Twitch launch auth**: waited for expired OAuth tokens to refresh
+  before firing the first Home request, and added automatic token refresh +
+  retry on `401 Unauthorized`.
+
 ## [0.3.4-alpha.30] - 2026-12-10
 
 ### Additions

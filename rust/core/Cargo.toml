@@ -1,6 +1,6 @@
 [package]
 name = "violetwire-core"
-version = "0.3.4-alpha.30"
+version = "0.3.4-alpha.31"
 description = "Shared Twitch/Kick playback resolver, ad-filtering HLS relay, Helix API, and chat engine for VioletWire"
 edition.workspace = true
 license.workspace = true

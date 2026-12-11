@@ -13,8 +13,8 @@ android {
         applicationId = "com.violetwire.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.4-alpha.30"
+        versionCode = 17
+        versionName = "0.3.4-alpha.31"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
