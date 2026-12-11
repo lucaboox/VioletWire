@@ -1088,7 +1088,11 @@ impl Root {
     fn player_action(&mut self, action: &crate::player::PlayerAction, cx: &mut Context<Self>) {
         if let Some(multi) = &mut self.multi {
             match action {
-                crate::player::PlayerAction::Settings => self.settings_open = true,
+                crate::player::PlayerAction::Settings => {
+                    self.settings_open = true;
+                    self.settings.update(cx, |s, cx| s.probe_section(crate::settings::Section::Chat, cx));
+                    self.load_chat_colors(cx);
+                }
                 crate::player::PlayerAction::Chat => multi.chat_visible = !multi.chat_visible,
                 crate::player::PlayerAction::Overlay
                 | crate::player::PlayerAction::PopOutChat
@@ -1099,7 +1103,11 @@ impl Root {
             return;
         }
         match action {
-            crate::player::PlayerAction::Settings => self.settings_open = true,
+            crate::player::PlayerAction::Settings => {
+                self.settings_open = true;
+                self.settings.update(cx, |s, cx| s.probe_section(crate::settings::Section::Chat, cx));
+                self.load_chat_colors(cx);
+            }
             // Hiding a popped-out chat closes its window instead.
             crate::player::PlayerAction::Chat if self.chat_popped.is_some() => self.close_chat_window(cx),
             crate::player::PlayerAction::Chat => self.chat_visible = !self.chat_visible,

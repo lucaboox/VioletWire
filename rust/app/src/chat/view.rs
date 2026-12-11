@@ -212,6 +212,7 @@ pub struct Chat {
     suggest_dismissed: Option<String>,
     composer_seen: String,
     picker: bool,
+    settings_open: bool,
     picker_provider: &'static str,
     picker_cache: Option<PickerCache>,
     picker_scroll: gpui::UniformListScrollHandle,
@@ -807,6 +808,7 @@ impl Chat {
             || self.preferences.chat_timestamps != settings.chat_timestamps
             || self.preferences.chat_overlay_opacity != settings.chat_overlay_opacity
             || self.preferences.chat_deleted_message_style != settings.chat_deleted_message_style
+            || self.preferences.chat_show_gifs != settings.chat_show_gifs
             || self.preferences.chat_on_left != settings.chat_on_left;
         self.preferences = settings;
         if newly_blocked {
@@ -934,6 +936,7 @@ impl Chat {
             suggest_dismissed: None,
             composer_seen: String::new(),
             picker: false,
+            settings_open: false,
             picker_provider: "7TV",
             picker_cache: None,
             picker_scroll: gpui::UniformListScrollHandle::new(),
@@ -2887,6 +2890,219 @@ impl Chat {
         sections
     }
 
+    fn settings_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = crate::preferences::get(cx);
+        let toggle_row = |id: &'static str,
+                          label: &'static str,
+                          on: bool,
+                          edit: fn(&mut crate::preferences::Preferences)| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::surface_hover()))
+                .child(div().text_size(px(12.)).text_color(theme::text()).child(label))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(16.))
+                        .p(px(2.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .when(on, |t| t.justify_end().bg(theme::primary()))
+                        .when(!on, |t| t.justify_start().bg(theme::button()))
+                        .child(div().size(px(12.)).rounded_full().bg(gpui::white())),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::preferences::update(cx, edit);
+                }))
+        };
+        let stepper_row = |label: &'static str,
+                           value: String,
+                           down_id: &'static str,
+                           up_id: &'static str,
+                           down: fn(&mut crate::preferences::Preferences),
+                           up: fn(&mut crate::preferences::Preferences)| {
+            div()
+                .px(px(10.))
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().text_size(px(12.)).text_color(theme::text()).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            ui::button(down_id, "−", None, ButtonStyle::Secondary)
+                                .size(px(22.))
+                                .p_0()
+                                .justify_center()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::preferences::update(cx, down);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(40.))
+                                .text_center()
+                                .text_size(px(11.5))
+                                .text_color(theme::text_secondary())
+                                .child(value),
+                        )
+                        .child(
+                            ui::button(up_id, "+", None, ButtonStyle::Secondary)
+                                .size(px(22.))
+                                .p_0()
+                                .justify_center()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::preferences::update(cx, up);
+                                })),
+                        ),
+                )
+        };
+        div()
+            .id("chat-settings-popover")
+            .absolute()
+            .occlude()
+            .bottom(px(if self.replying.is_some() { 158. } else { 100. }))
+            .left_2()
+            .right_2()
+            .max_h(px(390.))
+            .overflow_y_scroll()
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .bg(theme::popup())
+            .border_1()
+            .border_color(theme::border())
+            .rounded(px(10.))
+            .shadow_lg()
+            .child(
+                div()
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .mb(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child("Chat settings"),
+                    )
+                    .child(
+                        ui::icon_button("close-chat-settings", Icon::Close, "Close", false)
+                            .size(px(22.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(toggle_row("cs-timestamps", "Show timestamps", prefs.chat_timestamps, |p| {
+                p.chat_timestamps = !p.chat_timestamps;
+            }))
+            .child(toggle_row("cs-mention", "Mention sound", prefs.mention_sound_enabled, |p| {
+                p.mention_sound_enabled = !p.mention_sound_enabled;
+            }))
+            .child(toggle_row(
+                "cs-dim-deleted",
+                "Dim deleted messages",
+                prefs.chat_deleted_message_style == "dimmed",
+                |p| {
+                    p.chat_deleted_message_style =
+                        if p.chat_deleted_message_style == "dimmed" { "placeholder" } else { "dimmed" }.into();
+                },
+            ))
+            .child(toggle_row("cs-left", "Chat on left", prefs.chat_on_left, |p| {
+                p.chat_on_left = !p.chat_on_left;
+            }))
+            .child(toggle_row("cs-gifs", "Subscriber GIFs", prefs.chat_show_gifs, |p| {
+                p.chat_show_gifs = !p.chat_show_gifs;
+            }))
+            .child(div().my(px(3.)).h(px(1.)).bg(theme::border()))
+            .child(stepper_row(
+                "Font size",
+                format!("{}px", prefs.chat_font_size),
+                "cs-font-down",
+                "cs-font-up",
+                |p| p.chat_font_size = p.chat_font_size.saturating_sub(1),
+                |p| p.chat_font_size = p.chat_font_size.saturating_add(1),
+            ))
+            .child(stepper_row(
+                "Emote size",
+                format!("{}px", prefs.chat_emote_size),
+                "cs-emote-down",
+                "cs-emote-up",
+                |p| p.chat_emote_size = p.chat_emote_size.saturating_sub(1),
+                |p| p.chat_emote_size = p.chat_emote_size.saturating_add(1),
+            ))
+            .child(stepper_row(
+                "Overlay opacity",
+                format!("{}%", prefs.chat_overlay_opacity),
+                "cs-opacity-down",
+                "cs-opacity-up",
+                |p| p.chat_overlay_opacity = p.chat_overlay_opacity.saturating_sub(5),
+                |p| p.chat_overlay_opacity = p.chat_overlay_opacity.saturating_add(5),
+            ))
+            .child(stepper_row(
+                "Recent messages",
+                prefs.chat_history_limit.to_string(),
+                "cs-history-down",
+                "cs-history-up",
+                |p| p.chat_history_limit = p.chat_history_limit.saturating_sub(10),
+                |p| p.chat_history_limit = p.chat_history_limit.saturating_add(10),
+            ))
+            .child(div().my(px(3.)).h(px(1.)).bg(theme::border()))
+            .child(
+                div()
+                    .id("cs-more-settings")
+                    .px(px(10.))
+                    .py(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::surface_hover()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(ui::icon(Icon::Settings, 13.).text_color(theme::text_dim()))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_secondary())
+                                    .child("More chat settings"),
+                            ),
+                    )
+                    .child(ui::icon(Icon::ChevronRight, 13.).text_color(theme::text_dim()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_open = false;
+                        cx.emit(PlayerAction::Settings);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.picker_input.read(cx).content.to_ascii_lowercase();
         let tab = if self.search_all(&query) { "All" } else { self.picker_provider };
@@ -3235,6 +3451,7 @@ impl Render for Chat {
         .min_h_0();
         self.sync_composer_emotes(cx);
         let picker = self.picker.then(|| self.picker(cx));
+        let settings_popover = self.settings_open.then(|| self.settings_popover(cx));
         let card = self.user_card(cx);
         let pinned = self.pinned_banner(cx);
         let suggestions = self.suggestion_panel(cx);
@@ -3334,9 +3551,11 @@ impl Render for Chat {
                     return;
                 }
                 if event.keystroke.key == "escape"
-                    && (this.picker || this.menu.is_some() || this.replying.is_some())
+                    && (this.picker || this.settings_open || this.menu.is_some() || this.replying.is_some())
                 {
-                    if this.picker {
+                    if this.settings_open {
+                        this.settings_open = false;
+                    } else if this.picker {
                         this.toggle_picker(window, cx);
                     } else if this.menu.is_some() {
                         this.menu = None;
@@ -3555,13 +3774,18 @@ impl Render for Chat {
                                         "chat-settings",
                                         Icon::Settings,
                                         "Chat settings",
-                                        false,
+                                        self.settings_open,
                                     )
                                     .w(px(26.))
                                     .h(px(26.))
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(PlayerAction::Settings)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_open = !this.settings_open;
+                                        if this.settings_open {
+                                            this.picker = false;
+                                            this.menu = None;
+                                        }
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
                                     div()
@@ -3615,6 +3839,7 @@ impl Render for Chat {
                 )
             })
             .when_some(picker, |v, picker| v.child(picker))
+            .when_some(settings_popover, |v, pop| v.child(pop))
             .when_some(menu, |v, menu| v.child(menu))
     }
 }
