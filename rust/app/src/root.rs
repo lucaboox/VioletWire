@@ -1252,7 +1252,8 @@ impl Root {
             entry.pending = true;
             let fetch_url = if version > 0 {
                 // A new query string per period gets the current frame past caches.
-                format!("{url}?t={version}")
+                let sep = if url.contains('?') { '&' } else { '?' };
+                format!("{url}{sep}t={version}")
             } else {
                 url.clone()
             };

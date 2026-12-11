@@ -13,7 +13,7 @@ android {
         applicationId = "com.violetwire.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
+        versionCode = 16
         versionName = "0.3.4-alpha.30"
 
         ndk {

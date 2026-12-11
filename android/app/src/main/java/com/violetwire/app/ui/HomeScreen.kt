@@ -41,9 +41,11 @@ private enum class PlatformFilter { BOTH, TWITCH, KICK }
 @Composable
 fun HomeScreen(
     session: SavedSession?,
+    authReady: Boolean,
     feedLayout: FeedLayoutMode,
     onOpenChannel: (platform: String, login: String, displayName: String, roomId: String) -> Unit,
     onGoToSettings: () -> Unit,
+    onRefreshSession: suspend () -> SavedSession?,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 560
     var filter by remember { mutableStateOf(PlatformFilter.BOTH) }
@@ -57,15 +59,29 @@ fun HomeScreen(
         scope.launch {
             loading = true
             error = null
-            VioletWireCore.followedLive(s.token.accessToken, s.identity.userId)
-                .onSuccess { channels = it }
-                .onFailure { error = it.message }
+            val first = VioletWireCore.followedLive(s.token.accessToken, s.identity.userId)
+            first.onSuccess { channels = it }
+                .onFailure { err ->
+                    val msg = err.message.orEmpty()
+                    if (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401")) {
+                        val renewed = onRefreshSession()
+                        if (renewed != null) {
+                            VioletWireCore.followedLive(renewed.token.accessToken, renewed.identity.userId)
+                                .onSuccess { channels = it }
+                                .onFailure { error = it.message }
+                        } else {
+                            error = "Session expired. Please sign in again in Settings."
+                        }
+                    } else {
+                        error = msg.ifEmpty { "Could not load followed channels." }
+                    }
+                }
             loading = false
         }
     }
 
-    LaunchedEffect(session?.identity?.userId) {
-        if (session != null) refresh()
+    LaunchedEffect(authReady, session?.identity?.userId, session?.token?.accessToken) {
+        if (authReady && session != null) refresh()
     }
 
     val filtered = remember(channels, filter) {
@@ -152,7 +168,7 @@ fun HomeScreen(
                 }
             }
         } else {
-            if (loading && channels.isEmpty()) {
+            if ((!authReady || loading) && channels.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = VwColors.Violet)
                 }

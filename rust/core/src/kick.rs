@@ -145,6 +145,22 @@ pub fn resolve_stream(agent: &ureq::Agent, slug: &str) -> Result<Vec<Variant>> {
     Ok(variants)
 }
 
+fn first_banner_url(banner: &Value) -> Option<String> {
+    for key in ["url", "src", "responsive", "srcset"] {
+        if let Some(raw) = banner[key].as_str() {
+            let candidate = raw
+                .split(',')
+                .next()
+                .and_then(|part| part.split_whitespace().next())
+                .unwrap_or_default();
+            if candidate.starts_with("https://") {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub fn top_categories(agent: &ureq::Agent, page: u32) -> Result<CategoryPage> {
     let p = page.max(1);
     let data = get_json(
@@ -164,11 +180,7 @@ pub fn top_categories(agent: &ureq::Agent, page: u32) -> Result<CategoryPage> {
                 .map(str::to_owned)
                 .or_else(|| item["id"].as_u64().map(|n| n.to_string()))?;
             let name = item["name"].as_str()?.to_owned();
-            let box_art_url = item["banner"]["src"]
-                .as_str()
-                .or_else(|| item["banner"]["responsive"].as_str())
-                .filter(|u| u.starts_with("https://"))
-                .map(str::to_owned);
+            let box_art_url = first_banner_url(&item["banner"]);
             let viewers = item["viewers"].as_u64();
             Some(CategoryItem {
                 platform: "kick".into(),
@@ -262,23 +274,39 @@ pub fn search(agent: &ureq::Agent, query: &str) -> Result<SearchResults> {
         .flatten()
         .filter_map(|c| {
             let login = c["slug"].as_str()?.to_owned();
-            let display_name = c["username"].as_str().unwrap_or(&login).to_owned();
+            let ch_id = c["id"].as_u64().unwrap_or(0);
+            let display_name = c["user"]["username"]
+                .as_str()
+                .or_else(|| c["username"].as_str())
+                .unwrap_or(&login)
+                .to_owned();
+            let live = c["isLive"].as_bool().unwrap_or(false);
+            let game_name = c["recentCategories"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|cat| cat["name"].as_str())
+                .unwrap_or_default()
+                .to_owned();
             Some(ChannelItem {
                 platform: "kick".into(),
-                id: c["id"].as_u64().unwrap_or(0).to_string(),
+                id: ch_id.to_string(),
                 login,
                 display_name,
-                profile_image_url: c["profilePic"]
+                profile_image_url: c["user"]["profilePic"]
                     .as_str()
+                    .or_else(|| c["user"]["profile_pic"].as_str())
+                    .or_else(|| c["profilePic"].as_str())
                     .or_else(|| c["profile_pic"].as_str())
                     .filter(|u| u.starts_with("https://"))
                     .map(str::to_owned),
-                live: c["isLive"].as_bool().unwrap_or(false),
+                live,
                 title: String::new(),
-                game_name: String::new(),
+                game_name,
                 viewer_count: 0,
                 started_at: String::new(),
-                thumbnail_url: None,
+                thumbnail_url: (live && ch_id > 0).then(|| {
+                    format!("https://web.kick.com/api/v1/channels/{ch_id}/thumbnail.jpeg?height=720")
+                }),
             })
         })
         .collect();
@@ -293,10 +321,7 @@ pub fn search(agent: &ureq::Agent, query: &str) -> Result<SearchResults> {
                 platform: "kick".into(),
                 id,
                 name,
-                box_art_url: c["banner"]["src"]
-                    .as_str()
-                    .filter(|u| u.starts_with("https://"))
-                    .map(str::to_owned),
+                box_art_url: first_banner_url(&c["banner"]),
                 viewers: c["viewers"].as_u64(),
             })
         })

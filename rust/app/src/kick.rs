@@ -53,7 +53,12 @@ fn text(value: &Value, limit: usize) -> String {
 pub fn is_image_url(url: &str) -> bool {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .is_some_and(|host| matches!(host, "files.kick.com" | "stream.kick.com" | "images.kick.com" | "ext.cdn.kick.com"))
+        .is_some_and(|host| {
+            matches!(
+                host,
+                "files.kick.com" | "stream.kick.com" | "images.kick.com" | "ext.cdn.kick.com" | "web.kick.com"
+            )
+        })
 }
 
 fn image(value: &Value) -> Option<String> {
@@ -221,7 +226,15 @@ pub fn followed_entry(value: &Value) -> Option<crate::twitch::helix::FollowedCha
                 let started = rfc3339(&value["start_time"]);
                 if started.is_empty() { rfc3339(&value["created_at"]) } else { started }
             },
-            thumbnail_url: None,
+            thumbnail_url: image(&value["thumbnail"]["src"])
+                .or_else(|| image(&value["thumbnail"]["url"]))
+                .or_else(|| {
+                    value["channel_id"]
+                        .as_u64()
+                        .or_else(|| value["id"].as_u64())
+                        .filter(|&id| id > 0)
+                        .map(|id| format!("https://web.kick.com/api/v1/channels/{id}/thumbnail.jpeg?height=720"))
+                }),
             language: String::new(),
             tags: Vec::new(),
         }),
@@ -394,7 +407,9 @@ pub fn search(term: &str) -> Result<(Vec<Channel>, Vec<crate::twitch::helix::Cat
                         .get(0)
                         .map(|category| text(&category["name"], 60))
                         .unwrap_or_default(),
-                    thumbnail: None,
+                    thumbnail: (channel.id > 0).then(|| {
+                        format!("https://web.kick.com/api/v1/channels/{}/thumbnail.jpeg?height=720", channel.id)
+                    }),
                     started: String::new(),
                 });
             }
@@ -453,6 +468,7 @@ mod tests {
         assert_eq!(slug("kick:Bad Slug"), None);
         assert_eq!(slug("xqc"), None);
         assert!(is_image_url("https://files.kick.com/emotes/1/fullsize"));
+        assert!(is_image_url("https://web.kick.com/api/v1/channels/55899510/thumbnail.jpeg?height=720"));
         assert!(!is_image_url("https://files.kick.com.evil.example/x"));
         assert_eq!(key_from_text("https://kick.com/XQC?x=1").as_deref(), Some("kick:xqc"));
         assert_eq!(key_from_text("kick:some-one").as_deref(), Some("kick:some-one"));

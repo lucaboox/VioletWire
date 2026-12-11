@@ -64,10 +64,29 @@ class MainActivity : ComponentActivity() {
         setContent {
             var prefs by remember { mutableStateOf(store.loadPrefs()) }
             var session by remember { mutableStateOf(store.loadSession()) }
+            var authReady by remember { mutableStateOf(session == null) }
             var tab by remember { mutableIntStateOf(0) }
             var activeStream by remember { mutableStateOf<ActiveStream?>(null) }
             var isFullscreen by remember { mutableStateOf(false) }
             val inPip by inPipState
+
+            suspend fun refreshSessionNow(): SavedSession? {
+                val current = session ?: return null
+                val refreshed = current.token.refreshToken?.let { rt ->
+                    VioletWireCore.refreshToken(rt).getOrNull()
+                }
+                if (refreshed != null) {
+                    val id = VioletWireCore.validateToken(refreshed.accessToken).getOrNull()
+                        ?: current.identity
+                    val updated = SavedSession(refreshed, id)
+                    store.saveSession(updated)
+                    session = updated
+                    return updated
+                }
+                store.clearSession()
+                session = null
+                return null
+            }
 
             // Toggle Android system bars for true fullscreen
             LaunchedEffect(isFullscreen, inPip) {
@@ -81,26 +100,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Validate or refresh saved Twitch session on launch
+            // Validate or refresh saved Twitch session on launch before firing Helix calls
             LaunchedEffect(Unit) {
-                val current = session ?: return@LaunchedEffect
-                val valid = VioletWireCore.validateToken(current.token.accessToken).getOrNull()
-                if (valid == null) {
-                    val refreshed = current.token.refreshToken?.let { rt ->
-                        VioletWireCore.refreshToken(rt).getOrNull()
-                    }
-                    if (refreshed != null) {
-                        val id = VioletWireCore.validateToken(refreshed.accessToken).getOrNull()
-                        if (id != null) {
-                            val updated = SavedSession(refreshed, id)
-                            store.saveSession(updated)
-                            session = updated
-                        }
-                    } else {
-                        store.clearSession()
-                        session = null
+                val current = session
+                if (current == null) {
+                    authReady = true
+                    return@LaunchedEffect
+                }
+                val nowSec = System.currentTimeMillis() / 1000L
+                val needsRefresh = current.token.expiresAt > 0 && current.token.expiresAt <= nowSec + 120
+                if (needsRefresh) {
+                    refreshSessionNow()
+                } else {
+                    val valid = VioletWireCore.validateToken(current.token.accessToken).getOrNull()
+                    if (valid == null) {
+                        refreshSessionNow()
                     }
                 }
+                authReady = true
             }
 
             SideEffect {
@@ -157,9 +174,11 @@ class MainActivity : ComponentActivity() {
                                     when (tab) {
                                         0 -> HomeScreen(
                                             session = session,
+                                            authReady = authReady,
                                             feedLayout = prefs.feedLayoutMode,
                                             onOpenChannel = openChannel,
                                             onGoToSettings = { tab = 3 },
+                                            onRefreshSession = { refreshSessionNow() },
                                         )
                                         1 -> BrowseScreen(
                                             session = session,

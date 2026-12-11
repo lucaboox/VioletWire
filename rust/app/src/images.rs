@@ -33,6 +33,17 @@ pub fn fetch(agent: &ureq::Agent, url: &str) -> Result<Arc<Image>> {
         .context("Image download failed.")?;
     // Trust the bytes, not the URL extension or Content-Type.
     let format = sniff(&bytes).context("Unsupported image format.")?;
+    // GPUI decodes `ImageFormat::Webp` through the animation frame decoder,
+    // which yields 0 frames for static WebP files (Kick avatars & banners).
+    // Transcode WebP to PNG here so static WebP renders reliably.
+    if format == ImageFormat::Webp {
+        let decoded = image::load_from_memory(&bytes).context("Could not decode WebP image.")?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        decoded
+            .write_to(&mut png, image::ImageFormat::Png)
+            .context("Could not encode WebP image as PNG.")?;
+        return Ok(Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())));
+    }
     Ok(Arc::new(Image::from_bytes(format, bytes)))
 }
 
