@@ -9,6 +9,7 @@ use std::borrow::Cow;
 macro_rules! icons {
     ($($variant:ident => $file:literal),* $(,)?) => {
         #[derive(Clone, Copy)]
+        #[allow(dead_code)]
         pub enum Icon { $($variant),* }
         impl Icon {
             pub fn path(self) -> &'static str {
@@ -22,7 +23,7 @@ icons! {
     Home=>"house", Search=>"search", Back=>"arrow-left", Forward=>"arrow-right",
     External=>"external-link", Chat=>"message-square", ChatClose=>"panel-right-close",
 SidebarClose=>"panel-left-close", SidebarOpen=>"panel-left-open",
-    Overlay=>"picture-in-picture-2", Theater=>"rectangle-horizontal", Fullscreen=>"maximize",
+    Overlay=>"layers", Theater=>"theater", WindowMaximize=>"rectangle-horizontal", Fullscreen=>"maximize",
     ExitFullscreen=>"minimize", Play=>"play", Pause=>"pause", Volume=>"volume-2", Muted=>"volume-x",
     Emotes=>"smile", Close=>"x", Users=>"users", Clock=>"clock-3", Refresh=>"refresh-cw",
     SignOut=>"log-out", SignIn=>"log-in", Down=>"arrow-down",
@@ -32,7 +33,7 @@ SidebarClose=>"panel-left-close", SidebarOpen=>"panel-left-open",
     ChevronDown=>"chevron-down", Scissors=>"scissors", Star=>"star", StarFilled=>"star-filled",
     Keyboard=>"keyboard", Monitor=>"monitor", Info=>"info", Globe=>"globe", Sparkles=>"sparkles", Grid=>"layout-grid",
     Twitch=>"twitch", Kick=>"kick", Pin=>"pin",
-    ChevronLeft=>"chevron-left", ChevronRight=>"chevron-right", Heart=>"heart", HeartFilled=>"heart-filled", PopOut=>"app-window",
+    ChevronLeft=>"chevron-left", ChevronRight=>"chevron-right", Heart=>"heart", HeartFilled=>"heart-filled", PopOut=>"external-link",
     Lock=>"lock", Changelog=>"scroll-text", Grip=>"grip-vertical", Resize=>"move-diagonal-2",
 }
 pub struct Assets;

@@ -1378,7 +1378,7 @@ impl Root {
                     ),
             )
             .child(control("minimize", Icon::ChevronDown).on_click(|_, window, _| window.minimize_window()))
-            .child(control("maximize", Icon::Theater).on_click(|_, window, _| window.zoom_window()))
+            .child(control("maximize", Icon::WindowMaximize).on_click(|_, window, _| window.zoom_window()))
             .child(control("close", Icon::Close).on_click(|_, window, _| window.remove_window()))
     }
 
