@@ -1348,6 +1348,10 @@ impl Render for Player {
                 }
             }));
         }
+        if !window.is_window_hovered() {
+            self.controls_hovered = false;
+            self.stats_hovered = false;
+        }
         let stats = self.gpu.as_mut().map(GpuPlayback::stats);
         let show_controls = !self.mini && (self.controls_visible || self.paused || self.quality_menu);
         let controls = show_controls.then(|| self.controls(stats.as_ref(), window, cx));
