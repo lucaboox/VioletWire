@@ -2211,6 +2211,7 @@ impl Root {
         playing: &Playing,
         fullscreen: bool,
         compact: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let login = playing.login.clone();
@@ -2513,7 +2514,7 @@ impl Root {
         } else {
             area.child(playing.view.clone())
         };
-        if !self.chat_visible && self.chat_popped.is_none() {
+        if !self.chat_visible && self.chat_popped.is_none() && window.is_window_hovered() {
             // Electron's edge restore: with chat hidden, an arrow appears when
             // the pointer nears the edge chat lives on.
             let left = crate::preferences::get(cx).chat_on_left;
@@ -3299,7 +3300,7 @@ impl Render for Root {
         let main = match &self.playing {
             _ if self.multi.is_some() => self.multi_panel(fullscreen, window, cx),
             Some(playing) if self.mini.is_none() => self
-                .player_panel(playing, fullscreen, compact, cx)
+                .player_panel(playing, fullscreen, compact, window, cx)
                 .into_any_element(),
             // Signed out, Browse (Kick's directory) and Search still work.
             _ if signed_in || self.section != Section::Home => {
