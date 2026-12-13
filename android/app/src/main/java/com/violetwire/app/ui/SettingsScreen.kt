@@ -35,8 +35,10 @@ import androidx.compose.ui.unit.sp
 import com.violetwire.app.R
 import com.violetwire.app.core.*
 import com.violetwire.app.ui.theme.VwColors
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val QUALITY_OPTIONS = listOf(
     "best" to "Auto",
@@ -77,7 +79,8 @@ fun SettingsScreen(
     LaunchedEffect(deviceCode?.deviceCode) {
         val dc = deviceCode ?: return@LaunchedEffect
         var intervalMs = (dc.interval.coerceAtLeast(3)) * 1000L
-        while (true) {
+        val deadlineMs = System.currentTimeMillis() + dc.expiresIn.coerceAtLeast(60) * 1000L
+        while (System.currentTimeMillis() < deadlineMs) {
             delay(intervalMs)
             val res = VioletWireCore.pollDeviceFlow(dc.deviceCode)
             res.onSuccess { poll ->
@@ -93,11 +96,21 @@ fun SettingsScreen(
                     "slow_down" -> intervalMs += 2000L
                 }
             }.onFailure { err ->
-                authStatus = err.message
-                deviceCode = null
-                return@LaunchedEffect
+                val msg = err.message.orEmpty()
+                // Retry transient background network drops while the user is in the browser.
+                if (msg.contains("reach Twitch", ignoreCase = true) ||
+                    msg.contains("timeout", ignoreCase = true)
+                ) {
+                    intervalMs = (intervalMs + 1000L).coerceAtMost(10_000L)
+                } else {
+                    authStatus = msg
+                    deviceCode = null
+                    return@LaunchedEffect
+                }
             }
         }
+        authStatus = "Sign-in code expired. Try again."
+        deviceCode = null
     }
 
     Box(
@@ -163,10 +176,13 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                val tokenToRevoke = session.token.accessToken
+                                onSessionChanged(null)
+                                authStatus = "Signed out."
                                 scope.launch {
-                                    VioletWireCore.revokeToken(session.token.accessToken)
-                                    onSessionChanged(null)
-                                    authStatus = "Signed out."
+                                    withContext(NonCancellable) {
+                                        VioletWireCore.revokeToken(tokenToRevoke)
+                                    }
                                 }
                             },
                             border = BorderStroke(1.dp, borderCol),
@@ -204,7 +220,11 @@ fun SettingsScreen(
                             onClick = {
                                 clipboard.setText(AnnotatedString(dc.userCode))
                                 val uri = Uri.parse(dc.verificationUri)
-                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                }.onFailure {
+                                    authStatus = "Code copied. Open ${dc.verificationUri} in your browser."
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
                             modifier = Modifier.weight(1f),

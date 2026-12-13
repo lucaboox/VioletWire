@@ -1,5 +1,6 @@
 package com.violetwire.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -33,8 +34,10 @@ import com.violetwire.app.ui.theme.VwColors
 @Composable
 fun BrowseScreen(
     session: SavedSession?,
+    authReady: Boolean,
     feedLayout: FeedLayoutMode,
     onOpenChannel: (platform: String, login: String, displayName: String, roomId: String) -> Unit,
+    onRefreshSession: suspend () -> SavedSession?,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 560
     var platform by remember { mutableStateOf("twitch") }
@@ -44,24 +47,62 @@ fun BrowseScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(platform, session?.token?.accessToken) {
+    BackHandler(enabled = selectedCategory != null) {
+        selectedCategory = null
+        streams = emptyList()
+        error = null
+    }
+
+    LaunchedEffect(platform, authReady, session?.token?.accessToken) {
+        if (platform == "twitch" && session != null && !authReady) {
+            loading = true
+            return@LaunchedEffect
+        }
         selectedCategory = null
         streams = emptyList()
         loading = true
         error = null
-        VioletWireCore.topCategories(platform, session?.token?.accessToken.orEmpty())
-            .onSuccess { categories = it.categories }
-            .onFailure { error = it.message }
+        val token = session?.token?.accessToken.orEmpty()
+        val first = VioletWireCore.topCategories(platform, token)
+        first.onSuccess { categories = it.categories }
+            .onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (platform == "twitch" && token.isNotEmpty() &&
+                    (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))
+                ) {
+                    val renewed = onRefreshSession()
+                    val retryToken = renewed?.token?.accessToken?.takeIf { it != token }.orEmpty()
+                    VioletWireCore.topCategories(platform, retryToken)
+                        .onSuccess { categories = it.categories }
+                        .onFailure { error = it.message }
+                } else {
+                    error = msg.ifEmpty { "Could not load categories." }
+                }
+            }
         loading = false
     }
 
-    LaunchedEffect(selectedCategory?.id, platform) {
+    LaunchedEffect(selectedCategory?.id, platform, session?.token?.accessToken) {
         val cat = selectedCategory ?: return@LaunchedEffect
         loading = true
         error = null
-        VioletWireCore.categoryStreams(platform, session?.token?.accessToken.orEmpty(), cat.id)
-            .onSuccess { streams = it.streams }
-            .onFailure { error = it.message }
+        val token = session?.token?.accessToken.orEmpty()
+        val first = VioletWireCore.categoryStreams(platform, token, cat.id)
+        first.onSuccess { streams = it.streams }
+            .onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (platform == "twitch" && token.isNotEmpty() &&
+                    (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))
+                ) {
+                    val renewed = onRefreshSession()
+                    val retryToken = renewed?.token?.accessToken?.takeIf { it != token }.orEmpty()
+                    VioletWireCore.categoryStreams(platform, retryToken, cat.id)
+                        .onSuccess { streams = it.streams }
+                        .onFailure { error = it.message }
+                } else {
+                    error = msg.ifEmpty { "Could not load streams." }
+                }
+            }
         loading = false
     }
 
@@ -75,7 +116,11 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { selectedCategory = null }) {
+                IconButton(onClick = {
+                    selectedCategory = null
+                    streams = emptyList()
+                    error = null
+                }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = VwColors.Text)
                 }
                 Text(

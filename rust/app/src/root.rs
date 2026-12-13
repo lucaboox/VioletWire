@@ -642,7 +642,7 @@ impl Root {
             return;
         }
         self.hover_task = None;
-        self.close_player(window, cx);
+        self.stop_player(window, cx);
         self.playing = Some(self.open_playing(login, name, cx));
         cx.notify();
     }
@@ -1126,7 +1126,7 @@ impl Root {
         }
         cx.notify();
     }
-    fn close_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn stop_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theater = false;
         self.mini = None;
         self.close_chat_window(cx);
@@ -1145,6 +1145,11 @@ impl Root {
                 .update(cx, |player, cx| player.close(window, cx));
             cx.notify();
         }
+    }
+
+    fn close_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_player(window, cx);
+        self.queue_images(cx);
     }
 
     // ----- Followed channels ---------------------------------------------
@@ -1598,7 +1603,11 @@ impl Root {
             Auth::SignedIn(session) => session.identity.login.clone(),
             _ => String::new(),
         };
-        let on_page = |section| self.playing.is_none() && self.section == section;
+        let on_page = |section| {
+            self.multi.is_none()
+                && (self.playing.is_none() || self.mini.is_some())
+                && self.section == section
+        };
         let nav_style = |active: bool| {
             if active {
                 ButtonStyle::Selected
@@ -2609,7 +2618,7 @@ impl Root {
                 )
                 // Re-laid out only when chat changes, not on every video
                 // frame the player draws.
-                .child(self.chat_overlay(gpui::AnyView::from(playing.chat.clone()), measured, cx));
+                .child(self.chat_overlay(gpui::AnyView::from(playing.chat.clone()), measured, window, cx));
         }
         let player = div()
             .flex_1()
@@ -3123,17 +3132,15 @@ impl Render for Root {
                 if let Some(room) = room {
                     chat.set_room(room, cx);
                 }
-                chat.set_overlay(self.overlay_chat, cx);
+                chat.set_overlay(self.overlay_chat && self.chat_popped.is_none(), cx);
                 chat.set_preferences(crate::preferences::get(cx), cx);
             });
+            let prefs = crate::preferences::get(cx);
             playing.view.update(cx, |player, cx| {
                 player.set_presentation(self.chat_in_main(), self.overlay_chat, self.theater, cx);
-                player.set_mini(self.mini.is_some(), cx);
+                player.set_mini(self.mini.is_some() && self.player_popped.is_none(), cx);
+                player.sync_preferences(&prefs, cx);
             });
-            let controls_delay = crate::preferences::get(cx).controls_hide_delay;
-            playing
-                .view
-                .update(cx, |player, _| player.set_controls_delay(controls_delay));
         }
         // Debug probe env vars are read once per process rather than on every render.
         static PROBES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

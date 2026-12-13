@@ -146,6 +146,8 @@ impl Root {
             if kick != self.browse.kick {
                 self.browse.kick = kick;
                 self.browse.loaded = false;
+                self.browse.loading = false;
+                self.browse.task = None;
                 self.browse.categories.clear();
                 self.browse.cursor = None;
             }
@@ -172,6 +174,8 @@ impl Root {
         self.browse.categories.clear();
         self.browse.cursor = None;
         self.browse.loaded = false;
+        self.browse.loading = false;
+        self.browse.task = None;
         self.browse.error = None;
         if kick || matches!(self.auth, Auth::SignedIn(_)) {
             self.load_categories(false, cx);
@@ -230,6 +234,9 @@ impl Root {
                 Ok(page)
             },
             move |this, result, _| {
+                if this.browse.kick {
+                    return;
+                }
                 this.browse.loading = false;
                 this.browse.loaded = true;
                 match result {
@@ -277,6 +284,8 @@ impl Root {
             self.browse.categories.clear();
             self.browse.cursor = None;
             self.browse.loaded = false;
+            self.browse.loading = false;
+            self.browse.task = None;
         }
         self.section = Section::Browse;
         self.search.open = false;
@@ -442,7 +451,10 @@ impl Root {
             return;
         }
         crate::preferences::update(cx, |prefs| prefs.search_platform = platform.as_str().into());
-        if self.section == Section::Search && self.playing.is_none() {
+        if self.section == Section::Search
+            && self.multi.is_none()
+            && (self.playing.is_none() || self.mini.is_some())
+        {
             self.run_full_search(cx);
         }
         if self.search.open {
@@ -606,7 +618,7 @@ impl Root {
     /// Box art, search avatars and stream thumbnails the open pages show.
     pub(super) fn browse_images(&self, period: u64) -> Vec<(String, u64)> {
         let mut wanted = Vec::new();
-        let page_visible = self.playing.is_none() || self.mini.is_some();
+        let page_visible = self.multi.is_none() && (self.playing.is_none() || self.mini.is_some());
         let showing_browse = self.section == Section::Browse && page_visible;
         if showing_browse {
             if self.browse.selected.is_some() {

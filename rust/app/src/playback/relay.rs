@@ -390,13 +390,29 @@ impl Relay {
             return;
         }
         let started = Instant::now();
+        let mut fetch_errors = 0u32;
         loop {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            let _ = self.refresh(&session);
-            if session.status.ready.load(Ordering::Acquire) {
-                return;
+            match self.refresh_result(&session) {
+                Ok(_) => {
+                    fetch_errors = 0;
+                    if session.status.ready.load(Ordering::Acquire) {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    let terminal = msg.contains("returned 403.")
+                        || msg.contains("returned 404.")
+                        || msg.contains("returned 410.");
+                    fetch_errors += 1;
+                    if terminal || fetch_errors >= 6 {
+                        *lock(&session.status.failure) = Some(msg);
+                        return;
+                    }
+                }
             }
             if started.elapsed() > PRIME_FOR {
                 *lock(&session.status.failure) =
@@ -576,17 +592,21 @@ impl Relay {
     /// Reads Twitch's playlist into the session's and renders it. Refreshes
     /// of one session run one at a time, under its playlist lock.
     fn refresh(&self, session: &Session) -> Option<String> {
+        self.refresh_result(session).ok().flatten()
+    }
+
+    fn refresh_result(&self, session: &Session) -> Result<Option<String>> {
         if let Some(pieces) = &*lock(&session.pieces) {
-            return pieces.render();
+            return Ok(pieces.render());
         }
         let timer = Instant::now();
         let mut playlist = lock(&session.playlist);
         if let Some((at, body)) = &playlist.cached
             && at.elapsed() < CACHE_FOR
         {
-            return Some(body.clone());
+            return Ok(Some(body.clone()));
         }
-        let text = self.fetch(&session.upstream).ok()?;
+        let text = self.fetch(&session.upstream)?;
         let parsed = parse(&text, &session.upstream);
         session.status.ad_break.store(
             parsed.segments.last().is_some_and(|s| s.ad),
@@ -603,16 +623,18 @@ impl Relay {
                 );
             }
             if !playlist.begin(parsed, &keyframes, &session.status) {
-                return None;
+                return Ok(None);
             }
             session.status.ready.store(true, Ordering::Release);
         }
-        let body = playlist.render()?;
+        let Some(body) = playlist.render() else {
+            return Ok(None);
+        };
         if std::env::var_os("VIOLETWIRE_PLAYBACK_LOG").is_some() {
             eprintln!("[relay] refresh took {} ms", timer.elapsed().as_millis());
         }
         playlist.cached = Some((Instant::now(), body.clone()));
-        Some(body)
+        Ok(Some(body))
     }
 
     /// For the segments a session could start on, whether each opens on a key

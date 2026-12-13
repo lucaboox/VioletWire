@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -186,6 +187,26 @@ class ChatController(
     var autoScroll by mutableStateOf(true)
 }
 
+private object SharedChatImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: android.content.Context): ImageLoader {
+        return instance ?: synchronized(this) {
+            instance ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
 @Composable
 fun rememberChatController(
     platform: String,
@@ -193,6 +214,7 @@ fun rememberChatController(
     initialRoomId: String,
     session: SavedSession?,
     prefs: AppPrefs,
+    onRefreshSession: suspend () -> SavedSession? = { null },
 ): ChatController {
     val scope = rememberCoroutineScope()
     val controller = remember(platform, channel) {
@@ -233,16 +255,43 @@ fun rememberChatController(
     }
 
     LaunchedEffect(controller, controller.roomId, session?.token?.accessToken, prefs.thirdPartyEmotes) {
+        var activeSession = session
+        if (activeSession != null && controller.platform == "twitch") {
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (activeSession.token.expiresAt > 0 && activeSession.token.expiresAt <= nowSec + 120) {
+                activeSession = onRefreshSession() ?: activeSession
+            }
+        }
         var resolvedRoom = controller.roomId
-        if (resolvedRoom.isEmpty() && controller.platform == "twitch" && session != null) {
-            VioletWireCore.lookupTwitchUserId(session.token.accessToken, controller.channel)
-                .onSuccess { if (!it.isNullOrEmpty()) { resolvedRoom = it; controller.roomId = it } }
+        if (resolvedRoom.isEmpty() && controller.platform == "twitch" && activeSession != null) {
+            val lookup = VioletWireCore.lookupTwitchUserId(activeSession.token.accessToken, controller.channel)
+            lookup.onSuccess {
+                if (!it.isNullOrEmpty()) {
+                    resolvedRoom = it
+                    controller.roomId = it
+                }
+            }.onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401")) {
+                    val renewed = onRefreshSession()
+                    if (renewed != null) {
+                        activeSession = renewed
+                        VioletWireCore.lookupTwitchUserId(renewed.token.accessToken, controller.channel)
+                            .onSuccess {
+                                if (!it.isNullOrEmpty()) {
+                                    resolvedRoom = it
+                                    controller.roomId = it
+                                }
+                            }
+                    }
+                }
+            }
         }
         controller.assets = VioletWireCore.loadChatAssets(
             platform = controller.platform,
             roomId = resolvedRoom,
-            accessToken = session?.token?.accessToken.orEmpty(),
-            userId = session?.identity?.userId.orEmpty(),
+            accessToken = activeSession?.token?.accessToken.orEmpty(),
+            userId = activeSession?.identity?.userId.orEmpty(),
             thirdParty = prefs.thirdPartyEmotes,
         )
     }
@@ -260,6 +309,7 @@ fun ChatPanel(
     overlayMode: Boolean = false,
     showComposer: Boolean = true,
     onOverlayTap: (() -> Unit)? = null,
+    onRefreshSession: suspend () -> SavedSession? = { null },
     onPrefsChanged: (AppPrefs) -> Unit = {},
 ) {
     val platform = controller.platform
@@ -270,17 +320,7 @@ fun ChatPanel(
     val listState = rememberLazyListState()
     val pickerGridState = rememberLazyGridState()
 
-    val gifImageLoader = remember(context) {
-        ImageLoader.Builder(context)
-            .components {
-                if (Build.VERSION.SDK_INT >= 28) {
-                    add(ImageDecoderDecoder.Factory())
-                } else {
-                    add(GifDecoder.Factory())
-                }
-            }
-            .build()
-    }
+    val gifImageLoader = remember(context) { SharedChatImageLoader.get(context) }
 
     val connectionState = controller.connectionState
     val roomId = controller.roomId
@@ -416,14 +456,34 @@ fun ChatPanel(
         sendError = null
         sending = true
         scope.launch {
-            VioletWireCore.sendChatMessage(
+            val first = VioletWireCore.sendChatMessage(
                 accessToken = s.token.accessToken,
                 broadcasterId = roomId,
                 senderId = s.identity.userId,
                 message = textToSend,
-            ).onFailure { err ->
-                sendError = err.message
-                draft = TextFieldValue(textToSend, selection = TextRange(textToSend.length))
+            )
+            first.onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401")) {
+                    val renewed = onRefreshSession()
+                    if (renewed != null && renewed.token.accessToken != s.token.accessToken) {
+                        VioletWireCore.sendChatMessage(
+                            accessToken = renewed.token.accessToken,
+                            broadcasterId = roomId,
+                            senderId = renewed.identity.userId,
+                            message = textToSend,
+                        ).onFailure { retryErr ->
+                            sendError = retryErr.message
+                            draft = TextFieldValue(textToSend, selection = TextRange(textToSend.length))
+                        }
+                    } else {
+                        sendError = "Session expired. Please sign in again in Settings."
+                        draft = TextFieldValue(textToSend, selection = TextRange(textToSend.length))
+                    }
+                } else {
+                    sendError = msg.ifEmpty { "Could not send message." }
+                    draft = TextFieldValue(textToSend, selection = TextRange(textToSend.length))
+                }
             }
             sending = false
         }
@@ -671,9 +731,9 @@ fun ChatPanel(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     ) {
-                                        for (sec in visibleSections) {
+                                        visibleSections.forEachIndexed { secIdx, sec ->
                                             item(
-                                                key = "hdr:${sec.provider}:${sec.label}",
+                                                key = "hdr:$secIdx:${sec.provider}:${sec.label}",
                                                 span = { GridItemSpan(maxLineSpan) },
                                             ) {
                                                 Row(
@@ -701,10 +761,10 @@ fun ChatPanel(
                                                     )
                                                 }
                                             }
-                                            items(
+                                            itemsIndexed(
                                                 sec.emotes,
-                                                key = { "${sec.provider}:${sec.label}:${it.code}" },
-                                            ) { emote ->
+                                                key = { emoteIdx, it -> "$secIdx:$emoteIdx:${sec.provider}:${it.code}" },
+                                            ) { _, emote ->
                                                 val isEmoji = emote.url.startsWith("emoji:")
                                                 val starred = emote.code in favoriteSet
                                                 Box(
@@ -1063,8 +1123,9 @@ private fun ChatMessageRow(
     val (annotated, inlineContent) = remember(
         msg.id,
         msg.text,
-        assets.emotes.size,
-        assets.badges.size,
+        msg.emotes,
+        assets,
+        fontSizeSp,
         prefs.showTimestamps,
         prefs.showBadges,
     ) {

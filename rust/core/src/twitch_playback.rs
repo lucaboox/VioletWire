@@ -136,6 +136,10 @@ pub fn choose<'a>(variants: &'a [Variant], quality: &str) -> Option<&'a Variant>
 }
 
 pub fn parse_master(text: &str) -> Vec<Variant> {
+    parse_master_with_base(text, "")
+}
+
+pub fn parse_master_with_base(text: &str, base: &str) -> Vec<Variant> {
     let mut media_names: HashMap<String, String> = HashMap::new();
     let mut variants = Vec::new();
     let mut pending: Option<(String, u64)> = None;
@@ -158,13 +162,21 @@ pub fn parse_master(text: &str) -> Vec<Variant> {
             pending = Some((name, bandwidth));
         } else if !line.starts_with('#')
             && let Some((name, bandwidth)) = pending.take()
-            && (line.starts_with("https://") || line.starts_with("http://"))
         {
-            variants.push(Variant {
-                name,
-                url: line.to_owned(),
-                bandwidth,
-            });
+            let resolved = if line.starts_with("https://") || line.starts_with("http://") {
+                line.to_owned()
+            } else if !base.is_empty() {
+                crate::relay::absolute(line, base)
+            } else {
+                continue;
+            };
+            if resolved.starts_with("https://") || resolved.starts_with("http://") {
+                variants.push(Variant {
+                    name,
+                    url: resolved,
+                    bandwidth,
+                });
+            }
         }
     }
     variants.sort_by(|a, b| {

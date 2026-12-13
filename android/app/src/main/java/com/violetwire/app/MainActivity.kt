@@ -40,6 +40,8 @@ import com.violetwire.app.core.VioletWireCore
 import com.violetwire.app.ui.*
 import com.violetwire.app.ui.theme.VioletWireTheme
 import com.violetwire.app.ui.theme.VwColors
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private data class ActiveStream(
     val platform: String,
@@ -69,23 +71,34 @@ class MainActivity : ComponentActivity() {
             var activeStream by remember { mutableStateOf<ActiveStream?>(null) }
             var isFullscreen by remember { mutableStateOf(false) }
             val inPip by inPipState
+            val refreshMutex = remember { Mutex() }
 
-            suspend fun refreshSessionNow(): SavedSession? {
-                val current = session ?: return null
-                val refreshed = current.token.refreshToken?.let { rt ->
-                    VioletWireCore.refreshToken(rt).getOrNull()
+            suspend fun refreshSessionNow(): SavedSession? = refreshMutex.withLock {
+                val current = session ?: return@withLock null
+                val rt = current.token.refreshToken
+                if (rt.isNullOrBlank()) {
+                    store.clearSession()
+                    session = null
+                    return@withLock null
                 }
+                val refreshRes = VioletWireCore.refreshToken(rt)
+                // Keep saved session intact on transient network failures; only
+                // sign out when Twitch explicitly rejected the refresh token.
+                if (refreshRes.isFailure) {
+                    return@withLock current
+                }
+                val refreshed = refreshRes.getOrNull()
                 if (refreshed != null) {
                     val id = VioletWireCore.validateToken(refreshed.accessToken).getOrNull()
                         ?: current.identity
                     val updated = SavedSession(refreshed, id)
                     store.saveSession(updated)
                     session = updated
-                    return updated
+                    return@withLock updated
                 }
                 store.clearSession()
                 session = null
-                return null
+                return@withLock null
             }
 
             // Toggle Android system bars for true fullscreen
@@ -112,8 +125,10 @@ class MainActivity : ComponentActivity() {
                 if (needsRefresh) {
                     refreshSessionNow()
                 } else {
-                    val valid = VioletWireCore.validateToken(current.token.accessToken).getOrNull()
-                    if (valid == null) {
+                    val validateRes = VioletWireCore.validateToken(current.token.accessToken)
+                    // Only refresh if Twitch explicitly answered that the token is invalid
+                    // (Result.success(null)), not on a transient network error.
+                    if (validateRes.isSuccess && validateRes.getOrNull() == null) {
                         refreshSessionNow()
                     }
                 }
@@ -159,6 +174,7 @@ class MainActivity : ComponentActivity() {
                                     store.savePrefs(next)
                                 },
                                 onEnterPip = { enterStreamPip() },
+                                onRefreshSession = { refreshSessionNow() },
                                 onBack = {
                                     isFullscreen = false
                                     activeStream = null
@@ -182,13 +198,16 @@ class MainActivity : ComponentActivity() {
                                         )
                                         1 -> BrowseScreen(
                                             session = session,
+                                            authReady = authReady,
                                             feedLayout = prefs.feedLayoutMode,
                                             onOpenChannel = openChannel,
+                                            onRefreshSession = { refreshSessionNow() },
                                         )
                                         2 -> SearchScreen(
                                             session = session,
                                             feedLayout = prefs.feedLayoutMode,
                                             onOpenChannel = openChannel,
+                                            onRefreshSession = { refreshSessionNow() },
                                         )
                                         3 -> SettingsScreen(
                                             session = session,

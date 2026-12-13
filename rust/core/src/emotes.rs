@@ -73,7 +73,12 @@ fn push_category(
     if list.is_empty() {
         return;
     }
-    list.sort_by_key(|a| a.code.to_ascii_lowercase());
+    list.sort_by(|a, b| {
+        a.code
+            .to_ascii_lowercase()
+            .cmp(&b.code.to_ascii_lowercase())
+            .then_with(|| a.code.cmp(&b.code))
+    });
     list.dedup_by(|a, b| a.code == b.code);
     for e in &list {
         assets.emotes.insert(e.code.clone(), e.url.clone());
@@ -395,19 +400,16 @@ fn parse_7tv_emotes(list: &Value) -> Vec<EmoteEntry> {
         } else {
             continue;
         };
-        let files = host["files"].as_array();
-        let chosen = files
+        let file_names: Vec<&str> = host["files"]
+            .as_array()
             .into_iter()
             .flatten()
             .filter_map(|f| f["name"].as_str())
-            .find(|n| *n == "2x.webp" || *n == "2x.avif" || *n == "2x.gif")
-            .or_else(|| {
-                files
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f["name"].as_str())
-                    .next()
-            });
+            .collect();
+        let chosen = ["2x.webp", "1x.webp", "2x.gif", "1x.gif", "2x.png", "1x.png", "2x.avif", "1x.avif"]
+            .into_iter()
+            .find(|preferred| file_names.contains(preferred))
+            .or_else(|| file_names.first().copied());
         if let Some(file) = chosen {
             out.push(EmoteEntry {
                 code: name.to_owned(),

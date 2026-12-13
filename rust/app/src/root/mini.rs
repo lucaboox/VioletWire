@@ -147,7 +147,9 @@ impl Root {
             .when(!on_left, |el| el.left(px(6.)))
             .occlude()
             .invisible()
-            .group_hover("mini", |style| style.visible())
+            .when(window.is_window_hovered(), |el| {
+                el.group_hover("mini", |style| style.visible())
+            })
             .child(
                 overlay_button("mini-resize", Icon::Resize, "Drag to resize")
                     .cursor(if on_left {
@@ -255,7 +257,9 @@ impl Root {
                         gpui::linear_color_stop(rgba(0x040406eb), 1.),
                     ))
                     .invisible()
-                    .group_hover("mini", |style| style.visible())
+                    .when(window.is_window_hovered(), |el| {
+                        el.group_hover("mini", |style| style.visible())
+                    })
                     .child(
                         ui::icon_button("mini-pause", if paused { Icon::Play } else { Icon::Pause }, if paused { "Play" } else { "Pause" }, false)
                             .w(px(28.))

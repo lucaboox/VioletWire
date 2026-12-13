@@ -48,6 +48,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -67,8 +70,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.violetwire.app.core.*
 import com.violetwire.app.ui.theme.VwColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -84,9 +90,11 @@ fun PlayerScreen(
     onFullscreenChanged: (Boolean) -> Unit,
     onPrefsChanged: (AppPrefs) -> Unit,
     onEnterPip: () -> Unit,
+    onRefreshSession: suspend () -> SavedSession? = { null },
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -116,6 +124,7 @@ fun PlayerScreen(
         initialRoomId = roomId,
         session = session,
         prefs = prefs,
+        onRefreshSession = onRefreshSession,
     )
 
     // Live draggable chat sizes
@@ -143,9 +152,30 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(playbackError: PlaybackException) {
+                val curRelayId = playback?.relaySessionId
                 if (relayStatus.ended) {
                     isOffline = true
                     error = null
+                    exoPlayer.stop()
+                } else if (curRelayId != null) {
+                    scope.launch {
+                        val latest = VioletWireCore.relayStatus(curRelayId)
+                        relayStatus = latest
+                        if (latest.ended) {
+                            isOffline = true
+                            error = null
+                            exoPlayer.stop()
+                        } else if (latest.adBreak) {
+                            // Preroll or midroll ad break paused playlist updates: retry live shortly.
+                            delay(2000)
+                            if (!isPaused && !isOffline && playback?.relaySessionId == curRelayId) {
+                                exoPlayer.prepare()
+                                exoPlayer.playWhenReady = true
+                            }
+                        } else {
+                            error = playbackError.message ?: "Playback interrupted."
+                        }
+                    }
                 } else {
                     error = playbackError.message ?: "Playback interrupted."
                 }
@@ -158,6 +188,28 @@ fun PlayerScreen(
             playback?.relaySessionId?.let { VioletWireCore.stopRelay(it) }
             onFullscreenChanged(false)
         }
+    }
+
+    // Pause ExoPlayer when backgrounded / PiP dismissed / screen locked; resume on return.
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (!isPaused && !isOffline && error == null && playback != null) {
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(controlsVisible, isPaused, controlsInteractionTick) {
@@ -187,14 +239,29 @@ fun PlayerScreen(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var loadGen by remember { mutableIntStateOf(0) }
+
     fun loadStream(quality: String) {
-        scope.launch {
+        loadJob?.cancel()
+        val myGen = ++loadGen
+        loadJob = scope.launch {
             loading = true
             isOffline = false
             error = null
             isPaused = false
             val previousRelay = playback?.relaySessionId
-            VioletWireCore.openStream(platform, channel, quality, prefs.lowLatency)
+            val result = VioletWireCore.openStream(platform, channel, quality, prefs.lowLatency)
+            if (myGen != loadGen) {
+                // Superseded by a newer quality/channel load: free the unused relay session.
+                result.onSuccess { resolved ->
+                    withContext(NonCancellable) {
+                        VioletWireCore.stopRelay(resolved.relaySessionId)
+                    }
+                }
+                return@launch
+            }
+            result
                 .onSuccess { resolved ->
                     playback = resolved
                     selectedQuality = resolved.selectedQuality
@@ -209,6 +276,7 @@ fun PlayerScreen(
                     previousRelay?.let { VioletWireCore.stopRelay(it) }
                 }
                 .onFailure { err ->
+                    exoPlayer.stop()
                     val msg = err.message.orEmpty()
                     if (msg.contains("offline", ignoreCase = true)) {
                         isOffline = true
@@ -222,7 +290,7 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(platform, channel, prefs.lowLatency) {
-        loadStream(prefs.defaultQuality)
+        loadStream(selectedQuality)
     }
 
     LaunchedEffect(platform, channel) {
@@ -289,9 +357,12 @@ fun PlayerScreen(
                     }
                 },
                 update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
                     view.useController = false
                     view.keepScreenOn = prefs.keepScreenOn
                 },
+                onReset = { view -> view.player = null },
+                onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -615,6 +686,7 @@ fun PlayerScreen(
                     session = session,
                     prefs = prefs,
                     controlsVisible = controlsVisible,
+                    onRefreshSession = onRefreshSession,
                     onPrefsChanged = onPrefsChanged,
                 )
             }
@@ -664,6 +736,7 @@ fun PlayerScreen(
                         session = session,
                         prefs = prefs,
                         modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
+                        onRefreshSession = onRefreshSession,
                         onPrefsChanged = onPrefsChanged,
                     )
                 }
@@ -713,6 +786,7 @@ fun PlayerScreen(
                     session = session,
                     prefs = prefs,
                     modifier = Modifier.fillMaxWidth().weight(1f - portraitVideoWeight),
+                    onRefreshSession = onRefreshSession,
                     onPrefsChanged = onPrefsChanged,
                 )
             }
@@ -819,6 +893,7 @@ private fun ChatOverlayBox(
     session: SavedSession?,
     prefs: AppPrefs,
     controlsVisible: Boolean,
+    onRefreshSession: suspend () -> SavedSession?,
     onPrefsChanged: (AppPrefs) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -838,22 +913,47 @@ private fun ChatOverlayBox(
         val minH = 160f.coerceAtMost((areaH - margin * 2f).coerceAtLeast(120f))
         val maxH = 800f.coerceAtMost((areaH - margin * 2f).coerceAtLeast(minH))
 
-        var widthDp by remember(prefs.chatOverlayWidthDp, areaW) {
+        // Keep stable state holders so pointerInput coroutines never hold stale references
+        // after saveGeometry() updates prefs; sync cleanly from prefs/area changes.
+        var widthDp by remember {
             mutableFloatStateOf(prefs.chatOverlayWidthDp.coerceIn(minW, maxW))
         }
-        var heightDp by remember(prefs.chatOverlayHeightDp, prefs.chatOverlayTopDp, areaH) {
+        var heightDp by remember {
             val defaultH = if (prefs.chatOverlayTopDp < 0f) (areaH - margin * 2f).coerceIn(minH, maxH) else prefs.chatOverlayHeightDp
             mutableFloatStateOf(defaultH.coerceIn(minH, maxH))
         }
-        var leftDp by remember(prefs.chatOverlayLeftDp, areaW) {
+        var leftDp by remember {
             val w = prefs.chatOverlayWidthDp.coerceIn(minW, maxW)
             val initial = if (prefs.chatOverlayLeftDp < 0f) areaW - w - 10f else prefs.chatOverlayLeftDp
             mutableFloatStateOf(initial.coerceIn(margin, (areaW - w - margin).coerceAtLeast(margin)))
         }
-        var topDp by remember(prefs.chatOverlayTopDp, areaH) {
+        var topDp by remember {
             val h = (if (prefs.chatOverlayTopDp < 0f) areaH - margin * 2f else prefs.chatOverlayHeightDp).coerceIn(minH, maxH)
             val initial = if (prefs.chatOverlayTopDp < 0f) margin else prefs.chatOverlayTopDp
             mutableFloatStateOf(initial.coerceIn(margin, (areaH - h - margin).coerceAtLeast(margin)))
+        }
+
+        LaunchedEffect(
+            prefs.chatOverlayWidthDp,
+            prefs.chatOverlayHeightDp,
+            prefs.chatOverlayLeftDp,
+            prefs.chatOverlayTopDp,
+            areaW,
+            areaH,
+        ) {
+            if (!isDragging) {
+                val w = prefs.chatOverlayWidthDp.coerceIn(minW, maxW)
+                val h = (if (prefs.chatOverlayTopDp < 0f) areaH - margin * 2f else prefs.chatOverlayHeightDp)
+                    .coerceIn(minH, maxH)
+                val l = (if (prefs.chatOverlayLeftDp < 0f) areaW - w - 10f else prefs.chatOverlayLeftDp)
+                    .coerceIn(margin, (areaW - w - margin).coerceAtLeast(margin))
+                val t = (if (prefs.chatOverlayTopDp < 0f) margin else prefs.chatOverlayTopDp)
+                    .coerceIn(margin, (areaH - h - margin).coerceAtLeast(margin))
+                widthDp = w
+                heightDp = h
+                leftDp = l
+                topDp = t
+            }
         }
 
         val saveGeometry: () -> Unit = {
@@ -884,6 +984,7 @@ private fun ChatOverlayBox(
             activeTopReserve,
             (areaH - activeBottomReserve - renderHeightDp).coerceAtLeast(activeTopReserve),
         )
+        val latestRenderTopDp by rememberUpdatedState(renderTopDp)
 
         // Auto-hide the overlay chrome (border, top mover, composer) after 5s of idle.
         LaunchedEffect(chromeVisible, chromeTick, isDragging, keyboardDp > 0f, chatController.emotePickerOpen) {
@@ -937,20 +1038,20 @@ private fun ChatOverlayBox(
                                 var startLeftPx = 0f
                                 var startTopPx = 0f
                                 val minLeftPx = with(density) { margin.dp.toPx() }
-                                val maxLeftPx = with(density) { (areaW - widthDp - margin).coerceAtLeast(margin).dp.toPx() }
                                 val minTopPx = with(density) { margin.dp.toPx() }
-                                val maxTopPx = with(density) { (areaH - heightDp - margin).coerceAtLeast(margin).dp.toPx() }
+                                fun curMaxLeftPx() = with(density) { (areaW - widthDp - margin).coerceAtLeast(margin).dp.toPx() }
+                                fun curMaxTopPx() = with(density) { (areaH - heightDp - margin).coerceAtLeast(margin).dp.toPx() }
                                 detectDragGestures(
                                     onDragStart = { startOffset ->
                                         isDragging = true
                                         chromeTick++
                                         startLeftPx = with(density) { leftDp.dp.toPx() }
-                                        startTopPx = with(density) { renderTopDp.dp.toPx() }
+                                        startTopPx = with(density) { latestRenderTopDp.dp.toPx() }
                                         startRoot = moveBarCoords?.localToRoot(startOffset)
                                     },
                                     onDragEnd = {
-                                        leftDp = with(density) { (startLeftPx + dragTranslationX).coerceIn(minLeftPx, maxLeftPx).toDp().value }
-                                        topDp = with(density) { (startTopPx + dragTranslationY).coerceIn(minTopPx, maxTopPx).toDp().value }
+                                        leftDp = with(density) { (startLeftPx + dragTranslationX).coerceIn(minLeftPx, curMaxLeftPx()).toDp().value }
+                                        topDp = with(density) { (startTopPx + dragTranslationY).coerceIn(minTopPx, curMaxTopPx()).toDp().value }
                                         dragTranslationX = 0f
                                         dragTranslationY = 0f
                                         isDragging = false
@@ -968,8 +1069,8 @@ private fun ChatOverlayBox(
                                     val coords = moveBarCoords ?: return@detectDragGestures
                                     val origin = startRoot ?: return@detectDragGestures
                                     val curRoot = coords.localToRoot(change.position)
-                                    val targetX = (startLeftPx + (curRoot.x - origin.x)).coerceIn(minLeftPx, maxLeftPx)
-                                    val targetY = (startTopPx + (curRoot.y - origin.y)).coerceIn(minTopPx, maxTopPx)
+                                    val targetX = (startLeftPx + (curRoot.x - origin.x)).coerceIn(minLeftPx, curMaxLeftPx())
+                                    val targetY = (startTopPx + (curRoot.y - origin.y)).coerceIn(minTopPx, curMaxTopPx())
                                     dragTranslationX = targetX - startLeftPx
                                     dragTranslationY = targetY - startTopPx
                                 }
@@ -1067,6 +1168,7 @@ private fun ChatOverlayBox(
                         chromeVisible = !chromeVisible
                         chromeTick++
                     },
+                    onRefreshSession = onRefreshSession,
                     onPrefsChanged = onPrefsChanged,
                 )
             }

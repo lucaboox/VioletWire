@@ -68,8 +68,10 @@ impl Root {
         &self,
         chat: gpui::AnyView,
         measured: Rc<Cell<Bounds<Pixels>>>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let win_hovered = window.is_window_hovered();
         let size = measured.get().size;
         let area = (f32::from(size.width), f32::from(size.height));
         let placed = (area.0 > 0.).then(|| self.overlay_geometry(area, cx)).flatten();
@@ -114,7 +116,7 @@ impl Root {
                     .occlude()
                     .cursor_grab()
                     .opacity(0.)
-                    .group_hover("chat-overlay", |style| style.opacity(1.))
+                    .when(win_hovered, |el| el.group_hover("chat-overlay", |style| style.opacity(1.)))
                     .child(div().w(px(46.)).h(px(4.)).rounded_full().bg(rgba(0xffffff55)))
                     .tooltip(|_, cx| cx.new(|_| ui::Tooltip("Drag to move the chat".into())).into())
                     .on_mouse_down(MouseButton::Left, cx.listener(begin(Mode::Move))),
@@ -126,7 +128,7 @@ impl Root {
             .left(px(4.))
             .occlude()
             .opacity(0.65)
-            .group_hover("chat-overlay", |style| style.opacity(1.))
+            .when(win_hovered, |el| el.group_hover("chat-overlay", |style| style.opacity(1.)))
             .child(
                 ui::icon_button("overlay-resize-button", Icon::Resize, "Drag to resize · double-click to reset", false)
                     .w(px(26.))
@@ -145,7 +147,7 @@ impl Root {
             .right(px(4.))
             .occlude()
             .opacity(0.65)
-            .group_hover("chat-overlay", |style| style.opacity(1.))
+            .when(win_hovered, |el| el.group_hover("chat-overlay", |style| style.opacity(1.)))
             .child(
                 ui::icon_button("overlay-resize-br-button", Icon::Resize, "Drag to resize · double-click to reset", false)
                     .w(px(24.))

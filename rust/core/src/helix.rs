@@ -157,10 +157,11 @@ fn size_thumbnail(url: &str, width: u32, height: u32) -> Option<String> {
     if !url.starts_with("https://") {
         return None;
     }
-    Some(
-        url.replace("{width}", &width.to_string())
-            .replace("{height}", &height.to_string()),
-    )
+    let sized = url
+        .replace("{width}", &width.to_string())
+        .replace("{height}", &height.to_string())
+        .replace("-52x72.", &format!("-{width}x{height}."));
+    Some(sized)
 }
 
 fn fetch_avatars(agent: &ureq::Agent, token: &str, ids: &[String]) -> HashMap<String, String> {

@@ -182,6 +182,7 @@ pub struct GpuPlayback {
     relayed: Option<relay::Relayed>,
     requested_quality: String,
     engine: Option<Engine>,
+    engine_started: Option<Instant>,
     incoming: Option<Incoming>,
     started: Instant,
     pub resolved_ms: Option<u128>,
@@ -258,6 +259,7 @@ impl GpuPlayback {
             relayed: None,
             requested_quality: quality.to_owned(),
             engine: None,
+            engine_started: None,
             incoming: None,
             started: Instant::now(),
             resolved_ms: None,
@@ -507,6 +509,7 @@ impl GpuPlayback {
 
         self.receive_lookup()?;
         if !self.parts_disabled
+            && self.lookup.is_none()
             && self
                 .relayed
                 .as_ref()
@@ -578,6 +581,7 @@ impl GpuPlayback {
                 engine.engine().SetAutoPlay(!self.paused)?;
             }
             self.engine = Some(engine);
+            self.engine_started = Some(now);
             self.stats_at = None;
             self.stats = Stats::default();
             self.engine_frames = 0;
@@ -621,6 +625,9 @@ impl GpuPlayback {
             bail!("Windows could not decode this stream (media error {error}).");
         }
         if engine.events.ended.load(Ordering::Acquire) {
+            if self.watchdog == Watchdog::Reconnecting && self.lookup.is_some() {
+                return Ok(None);
+            }
             if self
                 .relayed
                 .as_ref()
@@ -672,7 +679,9 @@ impl GpuPlayback {
         if !self.paused
             && self.frames == 0
             && !self.waiting_for_stream()
-            && self.started.elapsed() > Duration::from_secs(35)
+            && self
+                .engine_started
+                .is_some_and(|at| at.elapsed() > Duration::from_secs(35))
         {
             bail!("GPU playback produced no frames.");
         }
@@ -687,6 +696,7 @@ impl GpuPlayback {
         let now = Instant::now();
         self.receive_lookup()?;
         if !self.parts_disabled
+            && self.lookup.is_none()
             && self
                 .relayed
                 .as_ref()
@@ -730,6 +740,9 @@ impl GpuPlayback {
             bail!("Windows could not decode this stream (media error {error}).");
         }
         if engine.events.ended.load(Ordering::Acquire) {
+            if self.watchdog == Watchdog::Reconnecting && self.lookup.is_some() {
+                return Ok(());
+            }
             if self
                 .relayed
                 .as_ref()

@@ -878,6 +878,11 @@ impl Chat {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
+            || self
+                .user_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
     }
     pub fn new(login: &str, session: Option<Session>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(TextInput::composer);
@@ -1944,7 +1949,9 @@ impl Chat {
                             .bg(theme::button())
                             .border_color(theme::button_border())
                             .invisible()
-                            .group_hover("chat-message", |s| s.visible())
+                            .when(self.hovered, |el| {
+                                el.group_hover("chat-message", |s| s.visible())
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.start_reply(&reply_message, window, cx)
                             })),
@@ -3457,6 +3464,10 @@ impl Render for Chat {
         let suggestions = self.suggestion_panel(cx);
         let thread = self.thread_panel(cx);
         let users = self.user_list_panel(cx);
+        if !window.is_window_hovered() {
+            self.hovered = false;
+            self.link_hover = None;
+        }
         let link_preview = self.link_preview();
         let pin_hidden = self.pinned.as_ref().is_some_and(|pin| self.pinned_hidden.as_deref() == Some(pin.message.id.as_str()));
         let menu = self

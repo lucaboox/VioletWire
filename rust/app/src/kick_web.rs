@@ -426,9 +426,16 @@ async fn worker(cx: &mut AsyncApp) -> Result<Rc<Worker>> {
         }
         cx.background_executor().timer(Duration::from_millis(100)).await;
     }
+    struct StartingGuard;
+    impl Drop for StartingGuard {
+        fn drop(&mut self) {
+            STARTING.set(false);
+        }
+    }
     STARTING.set(true);
+    let _starting = StartingGuard;
     let made = start_worker(cx).await;
-    STARTING.set(false);
+    drop(_starting);
     let worker = Rc::new(made?);
     WORKER.set(Some(worker.clone()));
     // Closed after a few idle minutes; the next request opens it again.

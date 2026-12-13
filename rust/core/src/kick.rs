@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::helix::{CategoryItem, CategoryPage, ChannelItem, SearchResults, StreamPage};
-use crate::twitch_playback::{Variant, parse_master};
+use crate::twitch_playback::{Variant, parse_master_with_base};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
@@ -133,7 +133,7 @@ pub fn resolve_stream(agent: &ureq::Agent, slug: &str) -> Result<Vec<Variant>> {
         .limit(256 * 1024)
         .read_to_string()
         .context("Could not read Kick playlist.")?;
-    let mut variants = parse_master(&text);
+    let mut variants = parse_master_with_base(&text, &master_url);
     if variants.is_empty() {
         // Fallback: pass master playlist directly to ExoPlayer.
         variants.push(Variant {
@@ -146,16 +146,26 @@ pub fn resolve_stream(agent: &ureq::Agent, slug: &str) -> Result<Vec<Variant>> {
 }
 
 fn first_banner_url(banner: &Value) -> Option<String> {
+    let extract = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        // Extract the first https:// URL token without corrupting commas inside
+        // Cloudflare image transform paths (`/cdn-cgi/image/width=300,quality=80/...`).
+        let token = trimmed
+            .split_whitespace()
+            .find(|part| part.starts_with("https://"))?
+            .trim_end_matches(',');
+        token.starts_with("https://").then(|| token.to_owned())
+    };
+    if let Some(raw) = banner.as_str()
+        && let Some(url) = extract(raw)
+    {
+        return Some(url);
+    }
     for key in ["url", "src", "responsive", "srcset"] {
-        if let Some(raw) = banner[key].as_str() {
-            let candidate = raw
-                .split(',')
-                .next()
-                .and_then(|part| part.split_whitespace().next())
-                .unwrap_or_default();
-            if candidate.starts_with("https://") {
-                return Some(candidate.to_owned());
-            }
+        if let Some(raw) = banner[key].as_str()
+            && let Some(url) = extract(raw)
+        {
+            return Some(url);
         }
     }
     None
@@ -214,9 +224,15 @@ pub fn category_streams(agent: &ureq::Agent, slug: &str, page: u32) -> Result<St
                 .as_str()
                 .unwrap_or(&login)
                 .to_owned();
+            let user_id = ch["user_id"]
+                .as_u64()
+                .or_else(|| ch["user"]["id"].as_u64())
+                .filter(|&id| id > 0)
+                .map(|id| id.to_string())
+                .unwrap_or_default();
             Some(ChannelItem {
                 platform: "kick".into(),
-                id: ch["id"].as_u64().unwrap_or(0).to_string(),
+                id: user_id,
                 login,
                 display_name,
                 profile_image_url: ch["user"]["profilepic"]
@@ -237,11 +253,7 @@ pub fn category_streams(agent: &ureq::Agent, slug: &str, page: u32) -> Result<St
                     .to_owned(),
                 viewer_count: item["viewer_count"].as_u64().unwrap_or(0),
                 started_at: item["created_at"].as_str().unwrap_or_default().to_owned(),
-                thumbnail_url: item["thumbnail"]["src"]
-                    .as_str()
-                    .or_else(|| item["thumbnail"]["url"].as_str())
-                    .filter(|u| u.starts_with("https://"))
-                    .map(str::to_owned),
+                thumbnail_url: first_banner_url(&item["thumbnail"]),
             })
         })
         .collect();
@@ -275,6 +287,13 @@ pub fn search(agent: &ureq::Agent, query: &str) -> Result<SearchResults> {
         .filter_map(|c| {
             let login = c["slug"].as_str()?.to_owned();
             let ch_id = c["id"].as_u64().unwrap_or(0);
+            let user_id = c["user_id"]
+                .as_u64()
+                .or_else(|| c["userId"].as_u64())
+                .or_else(|| c["user"]["id"].as_u64())
+                .filter(|&id| id > 0)
+                .map(|id| id.to_string())
+                .unwrap_or_default();
             let display_name = c["user"]["username"]
                 .as_str()
                 .or_else(|| c["username"].as_str())
@@ -289,7 +308,7 @@ pub fn search(agent: &ureq::Agent, query: &str) -> Result<SearchResults> {
                 .to_owned();
             Some(ChannelItem {
                 platform: "kick".into(),
-                id: ch_id.to_string(),
+                id: user_id,
                 login,
                 display_name,
                 profile_image_url: c["user"]["profilePic"]

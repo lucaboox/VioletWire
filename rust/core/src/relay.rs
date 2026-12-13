@@ -202,18 +202,38 @@ pub fn status(session_id: u64) -> RelayStatus {
     }
 }
 
+enum ServeReply {
+    Playlist(String),
+    RetryLater,
+    NotFound,
+}
+
 impl Relay {
     fn serve(&self, mut stream: TcpStream) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
         let path = read_path(&stream);
-        let body = path.as_deref().and_then(|p| self.respond(p));
-        let (status, content_type, bytes) = match body {
-            Some(text) => ("200 OK", "application/vnd.apple.mpegurl", text.into_bytes()),
-            None => ("404 Not Found", "text/plain", Vec::new()),
+        let reply = path
+            .as_deref()
+            .map(|p| self.respond(p))
+            .unwrap_or(ServeReply::NotFound);
+        let (status, content_type, extra, bytes) = match reply {
+            ServeReply::Playlist(text) => (
+                "200 OK",
+                "application/vnd.apple.mpegurl",
+                "",
+                text.into_bytes(),
+            ),
+            ServeReply::RetryLater => (
+                "503 Service Unavailable",
+                "text/plain",
+                "Retry-After: 1\r\n",
+                Vec::new(),
+            ),
+            ServeReply::NotFound => ("404 Not Found", "text/plain", "", Vec::new()),
         };
         let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache, no-store\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache, no-store\r\n{extra}Connection: close\r\n\r\n",
             bytes.len()
         );
         let _ = stream.write_all(head.as_bytes());
@@ -221,34 +241,56 @@ impl Relay {
         let _ = stream.flush();
     }
 
-    fn respond(&self, path: &str) -> Option<String> {
-        let rest = path.strip_prefix('/')?.strip_prefix(self.secret.as_str())?;
-        let id: u64 = rest.strip_prefix('/')?.strip_suffix("/live.m3u8")?.parse().ok()?;
-        let session = lock(&self.sessions).get(&id).cloned()?;
+    fn respond(&self, path: &str) -> ServeReply {
+        let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix(self.secret.as_str())) else {
+            return ServeReply::NotFound;
+        };
+        let Some(id) = rest
+            .strip_prefix('/')
+            .and_then(|p| p.strip_suffix("/live.m3u8"))
+            .and_then(|p| p.parse::<u64>().ok())
+        else {
+            return ServeReply::NotFound;
+        };
+        let Some(session) = lock(&self.sessions).get(&id).cloned() else {
+            return ServeReply::NotFound;
+        };
         self.refresh(&session)
     }
 
-    fn refresh(&self, session: &Session) -> Option<String> {
-        let mut playlist = lock(&session.playlist);
-        if let Some((at, body)) = &playlist.cached
-            && at.elapsed() < CACHE_FOR
+    fn refresh(&self, session: &Session) -> ServeReply {
         {
-            return Some(body.clone());
+            let playlist = lock(&session.playlist);
+            if let Some((at, body)) = &playlist.cached
+                && at.elapsed() < CACHE_FOR
+            {
+                return ServeReply::Playlist(body.clone());
+            }
         }
-        let text = match self.fetch(&session.upstream) {
+        // Perform the upstream HTTP fetch outside the playlist mutex so we
+        // never block concurrent requests across an 8s network timeout.
+        let fetched = self.fetch(&session.upstream);
+        let mut playlist = lock(&session.playlist);
+        let text = match fetched {
             Ok(Some(text)) => text,
             Ok(None) => {
                 // Upstream returned 404/410: stream went offline.
                 session.ended.store(true, Ordering::Release);
                 playlist.ended = true;
-                if playlist.started {
-                    let body = playlist.render()?;
+                if playlist.started
+                    && let Some(body) = playlist.render()
+                {
                     playlist.cached = Some((Instant::now(), body.clone()));
-                    return Some(body);
+                    return ServeReply::Playlist(body);
                 }
-                return None;
+                return ServeReply::NotFound;
             }
-            Err(_) => return None,
+            Err(_) => {
+                if let Some((_, body)) = &playlist.cached {
+                    return ServeReply::Playlist(body.clone());
+                }
+                return ServeReply::RetryLater;
+            }
         };
         let parsed = parse(&text, &session.upstream, session.low_latency);
         if parsed.ended {
@@ -260,11 +302,18 @@ impl Relay {
         if playlist.started {
             playlist.merge(parsed, &session.ads_skipped);
         } else if !playlist.begin(parsed, &session.ads_skipped) {
-            return None;
+            // Twitch pre-roll ad in progress: tell ExoPlayer to retry shortly
+            // rather than aborting fatally with 404.
+            return ServeReply::RetryLater;
         }
-        let body = playlist.render()?;
-        playlist.cached = Some((Instant::now(), body.clone()));
-        Some(body)
+        if let Some(body) = playlist.render() {
+            playlist.cached = Some((Instant::now(), body.clone()));
+            ServeReply::Playlist(body)
+        } else if let Some((_, body)) = &playlist.cached {
+            ServeReply::Playlist(body.clone())
+        } else {
+            ServeReply::RetryLater
+        }
     }
 
     /// Returns `Ok(None)` when upstream responds 404/410 (stream offline/ended).
@@ -372,7 +421,20 @@ fn ad_ranges(text: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
-fn absolute(uri: &str, base: &str) -> String {
+fn absolutize_tag_uri(line: &str, base: &str) -> String {
+    let Some(start) = line.find("URI=\"") else {
+        return line.to_owned();
+    };
+    let uri_start = start + 5;
+    let Some(rel_end) = line[uri_start..].find('"') else {
+        return line.to_owned();
+    };
+    let uri_end = uri_start + rel_end;
+    let resolved = absolute(&line[uri_start..uri_end], base);
+    format!("{}{resolved}{}", &line[..uri_start], &line[uri_end..])
+}
+
+pub(crate) fn absolute(uri: &str, base: &str) -> String {
     if uri.starts_with("https://") || uri.starts_with("http://") {
         return uri.to_owned();
     }
@@ -422,9 +484,9 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
             title = name.to_owned();
             tags.push(line.to_owned());
         } else if line.starts_with("#EXT-X-KEY:") {
-            key_tag = Some(line.to_owned());
+            key_tag = Some(absolutize_tag_uri(line, base));
         } else if line.starts_with("#EXT-X-MAP:") {
-            map_tag = Some(line.to_owned());
+            map_tag = Some(absolutize_tag_uri(line, base));
         } else if let Some(hint) = line
             .strip_prefix("#EXT-X-TWITCH-PREFETCH:")
             .or_else(|| line.strip_prefix("#EXT-X-PREFETCH:"))

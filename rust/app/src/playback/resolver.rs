@@ -213,6 +213,11 @@ pub fn warm_up() {
                                 Err(_) => {}
                             }
                         }
+                        if request.cancelled.load(Ordering::Acquire)
+                            || stopping.load(Ordering::Acquire)
+                        {
+                            bail!("Stream lookup cancelled.");
+                        }
                         if worker.is_none() {
                             worker = Worker::start().ok();
                         }

@@ -97,6 +97,9 @@ impl Root {
             self.playing = Some(keep);
         }
         self.chat_visible = multi.chat_visible;
+        if self.playing.is_none() {
+            self.queue_images(cx);
+        }
         cx.notify();
     }
 
@@ -251,10 +254,11 @@ impl Root {
                 chat.set_overlay(false, cx);
                 chat.set_preferences(preferences, cx);
             });
-            let delay = crate::preferences::get(cx).controls_hide_delay;
+            let prefs = crate::preferences::get(cx);
             tile.view.update(cx, |player, cx| {
                 player.set_presentation(multi.chat_visible, false, self.theater, cx);
-                player.set_controls_delay(delay);
+                player.set_mini(false, cx);
+                player.sync_preferences(&prefs, cx);
             });
         }
     }
@@ -403,7 +407,9 @@ impl Root {
                                 .top(px(6.))
                                 .right(px(6.))
                                 .invisible()
-                                .group_hover("tile", |style| style.visible())
+                                .when(window.is_window_hovered(), |el| {
+                                    el.group_hover("tile", |style| style.visible())
+                                })
                                 .child(
                                     ui::icon_button("tile-remove", Icon::Close, "Remove stream", false)
                                         .on_click(cx.listener(move |this, _, window, cx| {

@@ -65,17 +65,34 @@ data class AppPrefs(
 )
 
 class AppStore(context: Context) {
-    private val securePrefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "violetwire_secure_auth",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+    private val securePrefs: SharedPreferences = createSecurePrefs(context)
+
+    private fun createSecurePrefs(context: Context): SharedPreferences {
+        fun build(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                "violetwire_secure_auth",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+        return runCatching { build() }.getOrElse {
+            // Recover from Android Keystore corruption (e.g. after OS upgrade/backup restore)
+            // instead of crashing on every launch.
+            runCatching { context.deleteSharedPreferences("violetwire_secure_auth") }
+            runCatching {
+                val ks = java.security.KeyStore.getInstance("AndroidKeyStore")
+                ks.load(null)
+                ks.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            }
+            runCatching { build() }.getOrElse {
+                context.getSharedPreferences("violetwire_auth_fallback", Context.MODE_PRIVATE)
+            }
+        }
     }
 
     private val prefs: SharedPreferences =

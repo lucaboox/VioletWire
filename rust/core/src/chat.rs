@@ -515,9 +515,37 @@ fn default_color(login: &str) -> String {
 
 // ----- Kick Pusher WebSocket ------------------------------------------------
 
+fn fetch_kick_pusher_credentials(agent: &ureq::Agent, channel_id: u64) -> Option<(String, String)> {
+    let mut resp = agent
+        .post(&format!(
+            "https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection"
+        ))
+        .header("Accept", "application/json")
+        .header("Referer", "https://kick.com/")
+        .send_json(serde_json::json!({
+            "client": {"id": "00000000-0000-4000-8000-000000000001", "type": "web"},
+            "capabilities": {"accepted_providers": [{"provider": "pusher"}]},
+        }))
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let value: Value = resp.body_mut().with_config().limit(64 * 1024).read_json().ok()?;
+    let creds = value["data"]["connections"]
+        .as_array()?
+        .iter()
+        .find(|c| c["provider"] == "pusher")
+        .map(|c| &c["credentials"])?;
+    let key = creds["app_key"].as_str()?;
+    let cluster = creds["cluster"].as_str()?;
+    let valid = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (valid(key) && valid(cluster)).then(|| (key.to_owned(), cluster.to_owned()))
+}
+
 fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque<ChatEvent>>>) {
     let agent = crate::kick::agent();
     let mut attempt = 0u32;
+    let mut channel_id = 0u64;
     let mut chatroom_id = 0u64;
     while !stop.load(Ordering::Acquire) {
         push_event(
@@ -533,6 +561,7 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
         if chatroom_id == 0
             && let Ok(info) = crate::kick::channel(&agent, &slug)
         {
+            channel_id = info.id;
             chatroom_id = info.chatroom_id;
             push_event(
                 &events,
@@ -542,7 +571,10 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
             );
         }
         if chatroom_id > 0 {
-            let _ = run_kick_ws(chatroom_id, &stop, &events);
+            let connected = run_kick_ws(&agent, channel_id, chatroom_id, &stop, &events).unwrap_or(false);
+            if connected {
+                attempt = 0;
+            }
         }
         if stop.load(Ordering::Acquire) {
             break;
@@ -556,19 +588,33 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
 }
 
 fn run_kick_ws(
+    agent: &ureq::Agent,
+    channel_id: u64,
     chatroom_id: u64,
     stop: &AtomicBool,
     events: &Mutex<VecDeque<ChatEvent>>,
-) -> anyhow::Result<()> {
-    let (key, cluster) = KICK_PUSHER_FALLBACK;
+) -> anyhow::Result<bool> {
+    let (key, cluster) = (channel_id > 0)
+        .then(|| fetch_kick_pusher_credentials(agent, channel_id))
+        .flatten()
+        .unwrap_or_else(|| (KICK_PUSHER_FALLBACK.0.to_owned(), KICK_PUSHER_FALLBACK.1.to_owned()));
     let url = format!("wss://ws-{cluster}.pusher.com/app/{key}?protocol=7&client=js&version=8.4.0&flash=false");
     let (mut socket, _) = tungstenite::connect(url.as_str())?;
-    let subscribe = serde_json::json!({
-        "event": "pusher:subscribe",
-        "data": {"auth": "", "channel": format!("chatrooms.{chatroom_id}.v2")},
-    });
-    socket.send(WsFrame::text(subscribe.to_string()))?;
+    // Ensure socket.read() wakes regularly so stop flags and heartbeat pings run.
+    match socket.get_ref() {
+        tungstenite::stream::MaybeTlsStream::Plain(tcp) => {
+            let _ = tcp.set_read_timeout(Some(Duration::from_millis(400)));
+            let _ = tcp.set_write_timeout(Some(Duration::from_secs(6)));
+        }
+        tungstenite::stream::MaybeTlsStream::Rustls(tls) => {
+            let _ = tls.get_ref().set_read_timeout(Some(Duration::from_millis(400)));
+            let _ = tls.get_ref().set_write_timeout(Some(Duration::from_secs(6)));
+        }
+        _ => {}
+    }
 
+    let mut subscribed = false;
+    let mut connected = false;
     let mut last = Instant::now();
     let mut pinged = false;
     while !stop.load(Ordering::Acquire) {
@@ -585,10 +631,20 @@ fn run_kick_ws(
                     other => other.clone(),
                 };
                 match event {
+                    "pusher:connection_established" if !subscribed => {
+                        subscribed = true;
+                        let subscribe = serde_json::json!({
+                            "event": "pusher:subscribe",
+                            "data": {"auth": "", "channel": format!("chatrooms.{chatroom_id}.v2")},
+                        });
+                        socket.send(WsFrame::text(subscribe.to_string()))?;
+                    }
+                    "pusher:error" | "pusher:subscription_error" => break,
                     "pusher:ping" => {
                         let _ = socket.send(WsFrame::text(r#"{"event":"pusher:pong","data":{}}"#));
                     }
                     "pusher_internal:subscription_succeeded" => {
+                        connected = true;
                         push_event(
                             events,
                             ChatEvent::State {
@@ -632,7 +688,7 @@ fn run_kick_ws(
         }
     }
     let _ = socket.close(None);
-    Ok(())
+    Ok(connected)
 }
 
 fn parse_kick_message(data: &Value) -> Option<ChatMessage> {

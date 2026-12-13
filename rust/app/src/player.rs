@@ -9,7 +9,7 @@ use gpui::AnimationExt;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, EntityId, FontWeight, ImageSource, ObjectFit, Render, RenderImage,
+    AnyElement, App, Context, FontWeight, ImageSource, ObjectFit, Render, RenderImage,
     SharedString, Window, div, img, prelude::*, px, rgb, rgba,
 };
 
@@ -90,6 +90,8 @@ pub struct Player {
     /// the picture frozen while the sound played. The vendored GPUI now keeps
     /// them (see vendor/GPUI-PATCH.md); this remains a safety net.
     poll_generation: u64,
+    poll_window: Option<gpui::WindowId>,
+    cpu_poll_scheduled: bool,
     last_polled: std::time::Instant,
     last_stats_refresh: std::time::Instant,
     login: String,
@@ -115,8 +117,24 @@ impl Player {
         }
         self.apply_audio();
     }
-    pub fn set_controls_delay(&mut self, delay: u16) {
-        self.controls_hide_delay = std::time::Duration::from_millis(u64::from(delay));
+    pub fn sync_preferences(&mut self, preferences: &Preferences, cx: &mut Context<Self>) {
+        self.controls_hide_delay =
+            std::time::Duration::from_millis(u64::from(preferences.controls_hide_delay));
+        let mut changed = false;
+        if self.compression != preferences.audio_compression {
+            self.compression = preferences.audio_compression;
+            if let Some(gpu) = &mut self.gpu {
+                gpu.set_compression(self.compression);
+            }
+            changed = true;
+        }
+        if self.fps_overlay != preferences.show_fps_overlay {
+            self.fps_overlay = preferences.show_fps_overlay;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
     }
     pub fn keep_controls_visible(&mut self) {
         self.controls_visible = true;
@@ -214,6 +232,8 @@ impl Player {
             volume_dragging: false,
             poll_scheduled: false,
             poll_generation: 0,
+            poll_window: None,
+            cpu_poll_scheduled: false,
             last_polled: std::time::Instant::now(),
             last_stats_refresh: std::time::Instant::now(),
             login: login.to_owned(),
@@ -278,10 +298,20 @@ impl Player {
     }
 
     fn schedule_gpu_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.poll_scheduled || self.gpu.is_none() {
+        if self.gpu.is_none() {
             return;
         }
+        let win_id = window.window_handle().window_id();
+        if self.poll_scheduled {
+            if self.poll_window == Some(win_id) {
+                return;
+            }
+            // Moved between main window and pop-out PlayerWindow: switch frame loop.
+            self.poll_generation += 1;
+            self.poll_scheduled = false;
+        }
         self.poll_scheduled = true;
+        self.poll_window = Some(win_id);
         let generation = self.poll_generation;
         let view = cx.entity().downgrade();
         window.on_next_frame(move |window, cx| {
@@ -1397,7 +1427,10 @@ impl Render for Player {
                         starting = true;
                         status = Some("Loading stream…".into());
                     }
-                    redraw_when_changed(window, pipeline.watch(), cx.entity_id());
+                    if !self.cpu_poll_scheduled {
+                        self.cpu_poll_scheduled = true;
+                        redraw_when_changed(window, pipeline.watch(), cx.entity().downgrade());
+                    }
                 }
             }
         }
@@ -1643,11 +1676,14 @@ impl Render for Player {
 
 /// Checks once per display refresh without drawing; notifies the view only
 /// when there is something new to show.
-fn redraw_when_changed(window: &mut Window, watch: Watch, view: EntityId) {
+fn redraw_when_changed(window: &mut Window, watch: Watch, view: gpui::WeakEntity<Player>) {
     window.on_next_frame(move |window, cx| {
         if watch.changed() {
-            cx.notify(view);
-        } else {
+            let _ = view.update(cx, |player, cx| {
+                player.cpu_poll_scheduled = false;
+                cx.notify();
+            });
+        } else if view.upgrade().is_some() {
             redraw_when_changed(window, watch, view);
         }
     });

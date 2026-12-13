@@ -31,6 +31,7 @@ fun SearchScreen(
     session: SavedSession?,
     feedLayout: FeedLayoutMode,
     onOpenChannel: (platform: String, login: String, displayName: String, roomId: String) -> Unit,
+    onRefreshSession: suspend () -> SavedSession?,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 600
     var platform by remember { mutableStateOf("twitch") }
@@ -46,9 +47,23 @@ fun SearchScreen(
         scope.launch {
             loading = true
             error = null
-            VioletWireCore.search(platform, session?.token?.accessToken.orEmpty(), q)
+            val token = session?.token?.accessToken.orEmpty()
+            VioletWireCore.search(platform, token, q)
                 .onSuccess { results = it }
-                .onFailure { error = it.message }
+                .onFailure { err ->
+                    val msg = err.message.orEmpty()
+                    if (platform == "twitch" && token.isNotEmpty() &&
+                        (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))
+                    ) {
+                        val renewed = onRefreshSession()
+                        val retryToken = renewed?.token?.accessToken?.takeIf { it != token }.orEmpty()
+                        VioletWireCore.search(platform, retryToken, q)
+                            .onSuccess { results = it }
+                            .onFailure { error = it.message }
+                    } else {
+                        error = msg.ifEmpty { "Search failed." }
+                    }
+                }
             loading = false
         }
     }

@@ -32,6 +32,7 @@ import com.violetwire.app.core.FeedLayoutMode
 import com.violetwire.app.core.SavedSession
 import com.violetwire.app.core.VioletWireCore
 import com.violetwire.app.ui.theme.VwColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -53,10 +54,12 @@ fun HomeScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
 
     fun refresh() {
         val s = session ?: return
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             loading = true
             error = null
             val first = VioletWireCore.followedLive(s.token.accessToken, s.identity.userId)
@@ -65,12 +68,14 @@ fun HomeScreen(
                     val msg = err.message.orEmpty()
                     if (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401")) {
                         val renewed = onRefreshSession()
-                        if (renewed != null) {
+                        if (renewed != null && renewed.token.accessToken != s.token.accessToken) {
                             VioletWireCore.followedLive(renewed.token.accessToken, renewed.identity.userId)
                                 .onSuccess { channels = it }
                                 .onFailure { error = it.message }
-                        } else {
+                        } else if (renewed == null) {
                             error = "Session expired. Please sign in again in Settings."
+                        } else {
+                            error = msg.ifEmpty { "Could not reach Twitch." }
                         }
                     } else {
                         error = msg.ifEmpty { "Could not load followed channels." }
@@ -78,6 +83,11 @@ fun HomeScreen(
                 }
             loading = false
         }
+    }
+
+    LaunchedEffect(session?.identity?.userId) {
+        channels = emptyList()
+        error = null
     }
 
     LaunchedEffect(authReady, session?.identity?.userId, session?.token?.accessToken) {
