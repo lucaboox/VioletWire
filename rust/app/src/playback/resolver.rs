@@ -88,6 +88,16 @@ fn remember(login: &str, quality: &str, resolved: &Resolved) {
         .insert((login.to_owned(), quality.to_owned()), (Instant::now(), resolved.clone()));
 }
 
+/// The most recent hover pre-resolve's cancellation flag, so moving to another
+/// card or clicking a stream immediately cancels any stale hover lookup.
+static LAST_HOVER: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+fn cancel_hover() {
+    if let Some(flag) = LAST_HOVER.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        flag.store(true, Ordering::Release);
+    }
+}
+
 /// Starts looking a channel up before it is clicked (Electron's hover
 /// pre-resolve). The answer waits in the cache for [`resolve`].
 pub fn preresolve(login: &str, quality: &str) {
@@ -100,13 +110,20 @@ pub fn preresolve(login: &str, quality: &str) {
         return;
     }
     warm_up();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut last = LAST_HOVER.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(previous) = last.replace(cancelled.clone()) {
+            previous.store(true, Ordering::Release);
+        }
+    }
     // Nobody waits on this reply; the result goes to the cache.
     let (reply, _) = mpsc::sync_channel(1);
     let _ = SERVICE.get().unwrap().requests.try_send(Request {
         login,
         quality: quality.to_owned(),
         fresh: false,
-        cancelled: Arc::new(AtomicBool::new(false)),
+        cancelled,
         reply,
     });
 }
@@ -122,7 +139,7 @@ impl Drop for Resolution {
 }
 pub fn warm_up() {
     SERVICE.get_or_init(|| {
-        let (send, receive) = mpsc::sync_channel::<Request>(4);
+        let (send, receive) = mpsc::sync_channel::<Request>(16);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         // Process discovery/imports happen off the UI thread, including at launch.
@@ -296,6 +313,8 @@ fn lookup(login: &str, quality: &str, fresh: bool) -> Result<Resolution> {
         })?;
         return Ok(Resolution { result, cancelled });
     }
+    // A real user click supersedes any hover pre-resolve in flight or queued.
+    cancel_hover();
     warm_up();
     SERVICE
         .get()

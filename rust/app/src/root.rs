@@ -57,6 +57,7 @@ struct CachedImage {
     image: Option<Arc<Image>>,
     version: u64,
     pending: bool,
+    retries: u8,
 }
 
 struct ImageJob {
@@ -640,6 +641,7 @@ impl Root {
             self.restore_player(cx);
             return;
         }
+        self.hover_task = None;
         self.close_player(window, cx);
         self.playing = Some(self.open_playing(login, name, cx));
         cx.notify();
@@ -1242,11 +1244,22 @@ impl Root {
             .filter_map(|channel| channel.profile_image_url.clone())
             .chain(self.account_image.clone())
             .map(|url| (url, 0));
-        let mut wanted: Vec<(String, u64)> = thumbnails.chain(avatars).collect();
-        wanted.extend(self.browse_images(period));
+        let browse = self.browse_images(period);
+        let wanted: Vec<(String, u64)> = if self.section != Section::Home || self.search.open {
+            // Prioritize visible Browse / Search images (category art & avatars)
+            // ahead of off-screen Home thumbnails.
+            browse.into_iter().chain(thumbnails).chain(avatars).collect()
+        } else {
+            thumbnails.chain(avatars).chain(browse).collect()
+        };
 
-        let keep: HashSet<&str> = wanted.iter().map(|(url, _)| url.as_str()).collect();
-        self.images.retain(|url, _| keep.contains(url.as_str()));
+        {
+            let keep: HashSet<&str> = wanted.iter().map(|(url, _)| url.as_str()).collect();
+            self.images.retain(|url, _| keep.contains(url.as_str()));
+            self.image_queue
+                .borrow_mut()
+                .retain(|job| keep.contains(job.url.as_str()));
+        }
 
         let mut queue = self.image_queue.borrow_mut();
         for (url, version) in wanted {
@@ -1254,6 +1267,7 @@ impl Root {
                 image: None,
                 version: 0,
                 pending: false,
+                retries: 0,
             });
             // Missing images (including failed ones) retry on each refresh;
             // a thumbnail also re-fetches once a new period starts.
@@ -1323,7 +1337,24 @@ impl Root {
         // A failed refresh keeps the previous frame.
         if let Ok(image) = result {
             entry.image = Some(image);
+            entry.retries = 0;
             cx.notify();
+        } else if entry.image.is_none() && entry.retries < 2 {
+            // Transient CDN failures retry automatically so category photos and
+            // profile pictures never stay permanently blank.
+            entry.retries += 1;
+            let retry_url = job.url;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(2))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.images.get(&retry_url).is_some_and(|e| e.image.is_none() && !e.pending) {
+                        this.queue_images(cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 

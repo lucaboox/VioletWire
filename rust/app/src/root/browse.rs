@@ -606,7 +606,8 @@ impl Root {
     /// Box art, search avatars and stream thumbnails the open pages show.
     pub(super) fn browse_images(&self, period: u64) -> Vec<(String, u64)> {
         let mut wanted = Vec::new();
-        let showing_browse = self.section == Section::Browse && self.playing.is_none();
+        let page_visible = self.playing.is_none() || self.mini.is_some();
+        let showing_browse = self.section == Section::Browse && page_visible;
         if showing_browse {
             if self.browse.selected.is_some() {
                 for stream in &self.browse.streams {
@@ -631,11 +632,11 @@ impl Root {
         }
         let results = [
             self.search.open.then_some(&self.search.quick),
-            (self.section == Section::Search && self.playing.is_none()).then_some(&self.search.full),
+            (self.section == Section::Search && page_visible).then_some(&self.search.full),
         ];
         let kick = [
             self.search.open.then_some(&self.search.kick_quick),
-            (self.section == Section::Search && self.playing.is_none()).then_some(&self.search.kick_full),
+            (self.section == Section::Search && page_visible).then_some(&self.search.kick_full),
         ];
         for channel in kick.into_iter().flatten().flatten() {
             if let Some(url) = channel.stream.as_ref().and_then(|s| s.thumbnail_url.clone()) {
@@ -647,7 +648,7 @@ impl Root {
         }
         let kick_categories = [
             self.search.open.then_some(&self.search.kick_categories_quick),
-            (self.section == Section::Search && self.playing.is_none()).then_some(&self.search.kick_categories_full),
+            (self.section == Section::Search && page_visible).then_some(&self.search.kick_categories_full),
         ];
         for category in kick_categories.into_iter().flatten().flatten() {
             if let Some(url) = &category.box_art_url {
