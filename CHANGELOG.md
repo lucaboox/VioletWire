@@ -4,6 +4,47 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.32] - 2026-12-13
+
+### Fixes
+
+- **Desktop Browse & playback stability (Windows & Linux)**:
+  - Cancelled stale hover pre-resolves when moving to another card or clicking
+    a stream, and failed fast on HTTP 403/404/410 or repeated upstream playlist
+    errors instead of hanging on `"Connecting"` for 150 seconds.
+  - Fixed Windows GPU playback killing streams right after long pre-roll ads or
+    Kick checks, guarded progressive/ended reconnects against per-frame
+    reconnect storms, and added an RAII guard so cancelled Kick WebView2 loads
+    never wedge future Kick requests.
+  - Fixed Browse/Search category photos, thumbnails, and avatars staying blank
+    while a stream is in the mini player or after closing a player/Multistream,
+    prioritized visible Browse/Search images in the download queue, and added
+    automatic retries on transient CDN failures.
+  - Fixed multi-monitor stuck hover states across mini-player controls, chat
+    overlay handles, Multistream remove buttons, chat link previews, overlay
+    composer, and message Reply buttons.
+  - Fixed popped-out players losing controls when navigating to Home/Browse,
+    Multistream tile 0 sticking in mini mode, popped-out chat turning
+    translucent on Overlay Chat toggle, Chat Users search firing player
+    hotkeys, live Settings sync for Volume normalizer / FPS overlay, popped-out
+    frame polling, and CPU fallback frame-callback leaks.
+- **Android reliability, playback, and chat**:
+  - Stopped transient offline/network errors on launch from signing out saved
+    Twitch accounts; serialized OAuth refreshes with a mutex; added automatic
+    `401` refresh & retry (with anonymous Browse/Search fallback) across Home,
+    Browse, Search, Chat send, and Chat assets; recovered safely from Android
+    Keystore corruption.
+  - Returned `503` instead of fatal `404` during Twitch pre-roll ads, unlocked
+    the relay playlist mutex during upstream fetches, resolved relative HLS
+    variant URIs and `#EXT-X-MAP`/`#EXT-X-KEY` URIs, paused ExoPlayer cleanly
+    on `ON_STOP` (PiP dismiss / screen lock), and fixed relay/PlayerView leaks
+    and chat overlay drag/resize state desync.
+  - Preferred `2x.webp` over `2x.avif` for animated 7TV emotes, fixed Kick
+    Cloudflare comma-URL & `srcset` parsing, upscaled Twitch search category
+    box art, added Kick WebSocket read timeout and dynamic Pusher credentials,
+    and fixed Compose duplicate-key crashes, `ImageLoader` leaks, and Browse
+    system Back navigation.
+
 ## [0.3.4-alpha.31] - 2026-12-10
 
 ### Improvements
