@@ -33,15 +33,22 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.violetwire.app.core.AndroidUpdater
 import com.violetwire.app.core.AppPrefs
 import com.violetwire.app.core.AppStore
+import com.violetwire.app.core.AppUpdate
+import com.violetwire.app.core.InstallOutcome
 import com.violetwire.app.core.SavedSession
+import com.violetwire.app.core.UpdateState
 import com.violetwire.app.core.VioletWireCore
 import com.violetwire.app.ui.*
 import com.violetwire.app.ui.theme.VioletWireTheme
 import com.violetwire.app.ui.theme.VwColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 private data class ActiveStream(
     val platform: String,
@@ -72,6 +79,58 @@ class MainActivity : ComponentActivity() {
             var isFullscreen by remember { mutableStateOf(false) }
             val inPip by inPipState
             val refreshMutex = remember { Mutex() }
+            val appScope = rememberCoroutineScope()
+            var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+            var updateJob by remember { mutableStateOf<Job?>(null) }
+
+            fun checkForAppUpdates(quiet: Boolean) {
+                if (updateState is UpdateState.Downloading || updateState is UpdateState.Checking) return
+                updateJob?.cancel()
+                if (!quiet) updateState = UpdateState.Checking
+                updateJob = appScope.launch {
+                    val current = AndroidUpdater.currentVersion(applicationContext)
+                    val res = AndroidUpdater.checkForUpdate(current)
+                    res.onSuccess { found ->
+                        updateState = when {
+                            found != null -> UpdateState.Available(found)
+                            quiet -> updateState
+                            else -> UpdateState.UpToDate
+                        }
+                    }.onFailure { err ->
+                        if (!quiet) {
+                            updateState = UpdateState.Error(err.message ?: "Could not check GitHub for updates.")
+                        }
+                    }
+                }
+            }
+
+            fun installDownloadedApk(update: AppUpdate, file: File) {
+                when (AndroidUpdater.installApk(applicationContext, file)) {
+                    InstallOutcome.Launched -> updateState = UpdateState.ReadyToInstall(update, file)
+                    InstallOutcome.NeedsPermission -> updateState = UpdateState.NeedsInstallPermission(update, file)
+                    InstallOutcome.Failed -> updateState = UpdateState.Error("Could not launch Android installer.")
+                }
+            }
+
+            fun downloadAndInstallUpdate(update: AppUpdate) {
+                updateJob?.cancel()
+                updateState = UpdateState.Downloading(update, 0f)
+                updateJob = appScope.launch {
+                    val res = AndroidUpdater.downloadApk(applicationContext, update) { progress ->
+                        updateState = UpdateState.Downloading(update, progress)
+                    }
+                    res.onSuccess { file ->
+                        installDownloadedApk(update, file)
+                    }.onFailure { err ->
+                        updateState = UpdateState.Error(err.message ?: "Download failed.")
+                    }
+                }
+            }
+
+            // Quietly check GitHub Releases once on launch
+            LaunchedEffect(Unit) {
+                checkForAppUpdates(quiet = true)
+            }
 
             suspend fun refreshSessionNow(): SavedSession? = refreshMutex.withLock {
                 val current = session ?: return@withLock null
@@ -212,6 +271,10 @@ class MainActivity : ComponentActivity() {
                                         3 -> SettingsScreen(
                                             session = session,
                                             prefs = prefs,
+                                            updateState = updateState,
+                                            onCheckUpdates = { checkForAppUpdates(quiet = false) },
+                                            onDownloadUpdate = { downloadAndInstallUpdate(it) },
+                                            onInstallUpdate = { update, file -> installDownloadedApk(update, file) },
                                             onSessionChanged = { next ->
                                                 session = next
                                                 if (next != null) store.saveSession(next) else store.clearSession()
@@ -255,10 +318,23 @@ class MainActivity : ComponentActivity() {
                                                 label = { Text("Search") },
                                                 colors = railItemColors(),
                                             )
+                                            val hasUpdateBadge = updateState is UpdateState.Available ||
+                                                updateState is UpdateState.ReadyToInstall ||
+                                                updateState is UpdateState.NeedsInstallPermission
                                             NavigationRailItem(
                                                 selected = tab == 3,
                                                 onClick = { tab = 3 },
-                                                icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                                                icon = {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            if (hasUpdateBadge) {
+                                                                Badge(containerColor = VwColors.Violet)
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                                    }
+                                                },
                                                 label = { Text("Settings") },
                                                 colors = railItemColors(),
                                             )
@@ -316,10 +392,23 @@ class MainActivity : ComponentActivity() {
                                                     label = { Text("Search") },
                                                     colors = navItemColors(),
                                                 )
+                                                val hasUpdateBadge = updateState is UpdateState.Available ||
+                                                    updateState is UpdateState.ReadyToInstall ||
+                                                    updateState is UpdateState.NeedsInstallPermission
                                                 NavigationBarItem(
                                                     selected = tab == 3,
                                                     onClick = { tab = 3 },
-                                                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                                                    icon = {
+                                                        BadgedBox(
+                                                            badge = {
+                                                                if (hasUpdateBadge) {
+                                                                    Badge(containerColor = VwColors.Violet)
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                                        }
+                                                    },
                                                     label = { Text("Settings") },
                                                     colors = navItemColors(),
                                                 )

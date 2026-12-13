@@ -39,6 +39,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private val QUALITY_OPTIONS = listOf(
     "best" to "Auto",
@@ -56,6 +57,10 @@ private val QUALITY_OPTIONS = listOf(
 fun SettingsScreen(
     session: SavedSession?,
     prefs: AppPrefs,
+    updateState: UpdateState,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: (AppUpdate) -> Unit,
+    onInstallUpdate: (AppUpdate, File) -> Unit,
     onSessionChanged: (SavedSession?) -> Unit,
     onPrefsChanged: (AppPrefs) -> Unit,
 ) {
@@ -567,6 +572,178 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     color = VwColors.TextDim,
                 )
+                HorizontalDivider(color = borderCol)
+                // GitHub Releases self-updater
+                when (val st = updateState) {
+                    UpdateState.Idle -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("App updates", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
+                                Text("Checks GitHub Releases for newer APKs.", fontSize = 12.sp, color = VwColors.TextDim)
+                            }
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                border = BorderStroke(1.dp, borderCol),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Check", fontSize = 12.5.sp, color = VwColors.TextSecondary)
+                            }
+                        }
+                    }
+                    UpdateState.Checking -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = VwColors.Violet,
+                            )
+                            Text("Checking GitHub Releases…", fontSize = 13.sp, color = VwColors.TextSecondary)
+                        }
+                    }
+                    UpdateState.UpToDate -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("Up to date", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
+                                Text("You're running the newest Android build.", fontSize = 12.sp, color = VwColors.TextDim)
+                            }
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                border = BorderStroke(1.dp, borderCol),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Check again", fontSize = 12.5.sp, color = VwColors.TextSecondary)
+                            }
+                        }
+                    }
+                    is UpdateState.Available -> {
+                        val sizeMb = if (st.update.sizeBytes > 0) {
+                            String.format(" · %.1f MB", st.update.sizeBytes / (1024.0 * 1024.0))
+                        } else {
+                            ""
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Update available: v${st.update.version}$sizeMb",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VwColors.VioletHover,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onDownloadUpdate(st.update) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Download & Install", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(st.update.releaseUrl)))
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, borderCol),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text("Notes", fontSize = 13.sp, color = VwColors.TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                    is UpdateState.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Downloading v${st.update.version}…",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = VwColors.Text,
+                                )
+                                Text(
+                                    "${(st.progress * 100).toInt()}%",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = VwColors.VioletHover,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { st.progress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = VwColors.Primary,
+                                trackColor = recessedBg,
+                            )
+                        }
+                    }
+                    is UpdateState.ReadyToInstall -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "v${st.update.version} downloaded and ready to install.",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = VwColors.Text,
+                            )
+                            Button(
+                                onClick = { onInstallUpdate(st.update, st.apkFile) },
+                                colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Install v${st.update.version}", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    is UpdateState.NeedsInstallPermission -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Allow installs from VioletWire in Android settings, then tap Install.",
+                                fontSize = 12.5.sp,
+                                color = VwColors.TextSecondary,
+                            )
+                            Button(
+                                onClick = { onInstallUpdate(st.update, st.apkFile) },
+                                colors = ButtonDefaults.buttonColors(containerColor = VwColors.Primary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Install v${st.update.version}", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    is UpdateState.Error -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("Update check failed", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF87171))
+                                Text(st.message, fontSize = 12.sp, color = VwColors.TextDim)
+                            }
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                border = BorderStroke(1.dp, borderCol),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Try again", fontSize = 12.5.sp, color = VwColors.TextSecondary)
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
