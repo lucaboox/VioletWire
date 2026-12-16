@@ -171,6 +171,21 @@ fn fetch_gif(agent: &ureq::Agent, url: &str, animated: bool) -> Result<Arc<Rende
 
 /// The tallest a subscriber's GIF is drawn (Electron's 160 px cap).
 pub const GIF_HEIGHT: u32 = 160;
+const MAX_ANIMATION_FRAMES: usize = 300;
+const MAX_SOURCE_FRAMES: usize = 2400;
+
+fn frame_delay_ms(delay: image::Delay) -> u32 {
+    // Browsers play a GIF frame of 10 ms or less at 100 ms; GPUI would
+    // spin through it at the display rate.
+    let (numerator, denominator) = delay.numer_denom_ms();
+    let denominator = denominator.max(1);
+    if numerator <= 10 * denominator {
+        100
+    } else {
+        ((u64::from(numerator) + u64::from(denominator) / 2) / u64::from(denominator))
+            .min(u64::from(u32::MAX)) as u32
+    }
+}
 
 fn decode_chat(bytes: &[u8], animated: bool) -> Result<Arc<RenderImage>> {
     decode_scaled(bytes, animated, MAX_EMOTE_HEIGHT, 8 * 1024 * 1024)
@@ -219,40 +234,86 @@ fn decode_scaled(bytes: &[u8], animated: bool, max_height: u32, max_bytes: usize
             image::load_from_memory(bytes).map(|image| Frame::new(image.into_rgba8())),
         )),
     };
-    // Decode only once off the UI thread. Preserve GIF/WebP animation, while
-    // capping decoded memory as well as the compressed download. Oversized
-    // animations become a still image instead of occupying an unbounded atlas.
-    let (mut decoded, mut size) = (Vec::new(), 0usize);
-    for frame in frames {
-        let frame = frame?;
-        // Counted as kept, after shrinking.
-        size += (f64::from(frame.buffer().len() as u32) * scale * scale) as usize;
-        if size > max_bytes || decoded.len() >= 300 {
-            decoded.truncate(1);
+    // Decode only once off the UI thread. Preserve GIF/WebP animation while
+    // capping decoded memory and frame count: when an animation exceeds either
+    // budget, double the frame stride and fold dropped frame delays into the
+    // preceding kept frame so long/wide emotes keep animating at the same speed
+    // instead of freezing to frame 0.
+    struct KeptFrame {
+        buffer: image::RgbaImage,
+        left: u32,
+        top: u32,
+        delay_ms: u32,
+    }
+    let (mut kept, mut size, mut stride) = (Vec::<KeptFrame>::new(), 0usize, 1usize);
+    for (source_index, frame) in frames.enumerate() {
+        if source_index >= MAX_SOURCE_FRAMES {
             break;
         }
-        // Browsers play a GIF frame of 10 ms or less at 100 ms; GPUI would
-        // spin through it at the display rate.
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let delay = if numerator <= 10 * denominator.max(1) {
-            image::Delay::from_numer_denom_ms(100, 1)
-        } else {
-            frame.delay()
-        };
+        let frame = frame?;
+        let delay_ms = frame_delay_ms(frame.delay());
+        if !source_index.is_multiple_of(stride) {
+            if let Some(last) = kept.last_mut() {
+                last.delay_ms = last.delay_ms.saturating_add(delay_ms);
+            }
+            continue;
+        }
         let (left, top) = (
             (f64::from(frame.left()) * scale) as u32,
             (f64::from(frame.top()) * scale) as u32,
         );
         let mut buffer = shrink(frame.into_buffer());
+        let frame_bytes = buffer.len();
+        while kept.len() > 1
+            && (size.saturating_add(frame_bytes) > max_bytes || kept.len() >= MAX_ANIMATION_FRAMES)
+        {
+            stride = stride.saturating_mul(2);
+            let mut compacted = Vec::with_capacity(kept.len().div_ceil(2));
+            let mut new_size = 0usize;
+            let mut iter = kept.into_iter();
+            while let Some(mut first) = iter.next() {
+                if let Some(second) = iter.next() {
+                    first.delay_ms = first.delay_ms.saturating_add(second.delay_ms);
+                }
+                new_size = new_size.saturating_add(first.buffer.len());
+                compacted.push(first);
+            }
+            kept = compacted;
+            size = new_size;
+        }
+        if !source_index.is_multiple_of(stride)
+            || (!kept.is_empty() && size.saturating_add(frame_bytes) > max_bytes)
+        {
+            if let Some(last) = kept.last_mut() {
+                last.delay_ms = last.delay_ms.saturating_add(delay_ms);
+            }
+            continue;
+        }
         for pixel in buffer.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        let frame = Frame::from_parts(buffer, left, top, delay);
-        decoded.push(frame);
+        size = size.saturating_add(frame_bytes);
+        kept.push(KeptFrame {
+            buffer,
+            left,
+            top,
+            delay_ms,
+        });
         if !animated {
             break;
         }
     }
+    let mut decoded: Vec<Frame> = kept
+        .into_iter()
+        .map(|frame| {
+            Frame::from_parts(
+                frame.buffer,
+                frame.left,
+                frame.top,
+                image::Delay::from_numer_denom_ms(frame.delay_ms, 1),
+            )
+        })
+        .collect();
     if decoded.is_empty() {
         // A still WebP yields no frames from the animation decoder: it was
         // every static 7TV emote.
@@ -529,5 +590,61 @@ mod tests {
         let emote = decode_chat(bytes.get_ref(), true).unwrap();
         assert_eq!(emote.size(0).width.0, 400);
         assert_eq!(decoded_bytes(&emote), 400 * 56 * 4);
+    }
+    #[test]
+    fn oversized_animations_decimate_frames_instead_of_freezing() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for i in 0..350u16 {
+                let color = [(i % 255) as u8, 100, 200, 255];
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba(color)),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(20, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let image = decode_chat(&bytes, true).unwrap();
+        assert!(image.frame_count() > 1, "long animations must stay animated");
+        assert!(image.frame_count() <= MAX_ANIMATION_FRAMES);
+        let total_ms: u64 = (0..image.frame_count())
+            .map(|i| {
+                let (n, d) = image.delay(i).numer_denom_ms();
+                u64::from(n) / u64::from(d.max(1))
+            })
+            .sum();
+        assert_eq!(total_ms, 350 * 20);
+    }
+    #[test]
+    fn byte_capped_animations_preserve_duration_and_stay_within_budget() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for i in 0..10u8 {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        image::RgbaImage::from_pixel(4, 4, image::Rgba([i * 20, 50, 100, 255])),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(30, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        // Each 4x4 RGBA frame is 64 bytes; cap at 200 bytes (fits 3 frames -> forces odd compaction).
+        let image = decode_scaled(&bytes, true, MAX_EMOTE_HEIGHT, 200).unwrap();
+        assert!(image.frame_count() > 1);
+        assert!(decoded_bytes(&image) <= 200);
+        let total_ms: u64 = (0..image.frame_count())
+            .map(|i| {
+                let (n, d) = image.delay(i).numer_denom_ms();
+                u64::from(n) / u64::from(d.max(1))
+            })
+            .sum();
+        assert_eq!(total_ms, 10 * 30);
     }
 }

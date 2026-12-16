@@ -360,9 +360,13 @@ fn parse_ffz_sets(sets: &Value) -> Vec<EmoteEntry> {
             let Some(name) = emote["name"].as_str() else {
                 continue;
             };
+            let animated = &emote["animated"];
             let urls = &emote["urls"];
-            let raw = urls["2"]
+            let raw = animated["2"]
                 .as_str()
+                .or_else(|| animated["1"].as_str())
+                .or_else(|| animated["4"].as_str())
+                .or_else(|| urls["2"].as_str())
                 .or_else(|| urls["1"].as_str())
                 .or_else(|| urls["4"].as_str());
             if let Some(u) = raw {
@@ -418,4 +422,46 @@ fn parse_7tv_emotes(list: &Value) -> Vec<EmoteEntry> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ffz_sets_prefers_animated_urls() {
+        let sets = serde_json::json!({
+            "1": {
+                "emoticons": [
+                    {
+                        "name": "catJAM",
+                        "urls": {
+                            "1": "//cdn.frankerfacez.com/emote/123/1",
+                            "2": "//cdn.frankerfacez.com/emote/123/2"
+                        },
+                        "animated": {
+                            "1": "//cdn.frankerfacez.com/emote/123/animated/1.webp",
+                            "2": "//cdn.frankerfacez.com/emote/123/animated/2.webp"
+                        }
+                    },
+                    {
+                        "name": "StaticEmote",
+                        "urls": {
+                            "2": "https://cdn.frankerfacez.com/emote/456/2"
+                        }
+                    }
+                ]
+            }
+        });
+        let emotes = parse_ffz_sets(&sets);
+        assert_eq!(emotes.len(), 2);
+        assert_eq!(
+            emotes[0].url,
+            "https://cdn.frankerfacez.com/emote/123/animated/2.webp"
+        );
+        assert_eq!(
+            emotes[1].url,
+            "https://cdn.frankerfacez.com/emote/456/2"
+        );
+    }
 }
