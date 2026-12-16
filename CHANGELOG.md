@@ -4,6 +4,24 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.33] - 2026-12-15
+
+### Improvements & Fixes
+
+- **Desktop animated chat emotes & GIFs (Windows & Linux)**:
+  - Replaced the hard still-frame fallback on long or wide animated emotes and
+    subscriber GIFs (such as 910-frame 7TV emotes like `aobobDance`) with
+    streaming frame-stride decimation that folds dropped frame delays into kept
+    frames, keeping animations playing smoothly at their original speed inside
+    the memory and frame caps.
+- **Android self-updater & animated FFZ emotes**:
+  - Added an in-app GitHub Releases APK updater with a launch update badge on
+    Settings, a **Settings -> About -> App Updates** card with live download
+    progress, HTTPS/host + APK header validation, and automatic package
+    installer permission handling.
+  - Preferred animated FrankerFaceZ emote URLs over static fallbacks so
+    animated FFZ emotes animate in Android chat.
+
 ## [0.3.4-alpha.32] - 2026-12-13
 
 ### Fixes
