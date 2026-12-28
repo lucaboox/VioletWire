@@ -4,6 +4,25 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4-alpha.34] - 2026-12-28
+
+### Additions
+
+- Sign in to Kick from Android Settings, see live follows on Home, and send chat messages with Kick emotes.
+- Load more categories and channels on Android, or retry a failed page without losing the previous results.
+
+### Improvements
+
+- Kick browsing and playback share recent channel lookups on desktop and Android. Desktop gives visible previews priority when you switch pages.
+- If Kick declines the first category request, Browse can still show categories from the live directory. Viewer totals appear only when Kick supplies them.
+
+### Fixes
+
+- Fixed a Windows crash when a stream or chat needed a font that DirectWrite could not find.
+- Restored Kick stream previews by preserving the exact thumbnail addresses Kick accepts.
+- Fixed Kick-only Home and account refresh on Windows. A temporary network or verification failure no longer signs you out.
+- Fixed Android Kick channel paging and chat room selection, and kept native Kick emotes available when third-party emotes are disabled.
+
 ## [0.3.4-alpha.33] - 2026-12-15
 
 ### Improvements & Fixes
