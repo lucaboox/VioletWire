@@ -141,6 +141,7 @@ impl Root {
                 self.browse.streams.clear();
                 self.browse.streams_cursor = None;
             }
+            self.browse.streams_task = None;
             // Twitch's directory needs its sign-in; Kick's does not.
             let kick = crate::preferences::get(cx).browse_kick || !matches!(self.auth, Auth::SignedIn(_));
             if kick != self.browse.kick {
@@ -168,6 +169,7 @@ impl Root {
         }
         crate::preferences::update(cx, |prefs| prefs.browse_kick = kick);
         self.browse.kick = kick;
+        self.browse.streams_task = None;
         self.browse.selected = None;
         self.browse.streams.clear();
         self.browse.streams_cursor = None;
@@ -267,6 +269,7 @@ impl Root {
                 .timer(std::time::Duration::from_millis(300))
                 .await;
             this.update(cx, |this, cx| {
+                this.browse.streams_task = None;
                 this.browse.query = query;
                 this.browse.selected = None;
                 this.load_categories(false, cx);
@@ -307,17 +310,9 @@ impl Root {
         self.browse.streams_loading = true;
         self.browse.error = None;
         if id.starts_with(crate::kick::PREFIX) {
-            // Kick's directory answers its own site, so the hidden Kick page
-            // asks for it, as Electron's Kick session did.
             self.browse.streams_task = Some(cx.spawn(async move |this, cx| {
-                let result = match crate::kick::category_streams_url(&id, after.as_deref()) {
-                    Ok(url) => match crate::kick_web::request(cx, "GET", &url, None).await {
-                        Ok((200, value)) => Ok(crate::kick::category_streams(&value)),
-                        Ok((status, _)) => Err(anyhow::anyhow!("Kick answered {status}.")),
-                        Err(error) => Err(error),
-                    },
-                    Err(error) => Err(error),
-                };
+                let result = cx.background_executor()
+                    .spawn(async move { crate::kick::streams(&id, after.as_deref()) }).await;
                 this.update(cx, |this, cx| {
                     this.browse.streams_loading = false;
                     match result {
@@ -470,7 +465,7 @@ impl Root {
         self.search.kick_task = Some(cx.spawn(async move |this, cx| {
             // Wait for typing to settle before asking Kick.
             if !full {
-                cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
             }
             let asked = query.clone();
             let result = cx
@@ -482,6 +477,9 @@ impl Root {
                     return;
                 }
                 this.search.kick_loading = false;
+                if let Err(error) = &result {
+                    this.search.error = Some(format!("Kick search failed. {error}").into());
+                }
                 let (channels, categories) = result
                     .map(|(channels, categories)| {
                         (channels.iter().map(crate::kick::Channel::followed).collect::<Vec<_>>(), categories)
@@ -637,6 +635,11 @@ impl Root {
                 self.browse
                     .categories
                     .iter()
+                    .filter(|category| {
+                        // Keep downloaded art for Back without fetching hidden cards.
+                        self.browse.selected.is_none()
+                            || category.box_art_url.as_ref().is_some_and(|url| self.images.get(url).is_some_and(|entry| entry.image.is_some()))
+                    })
                     .chain(self.browse.selected.iter())
                     .filter_map(|category| category.box_art_url.clone())
                     .map(|url| (url, 0)),
@@ -822,6 +825,10 @@ impl Root {
                     .child(div().w(px(340.)).flex_none().child(self.category_input.clone())),
             )
             .child(self.platform_switch(cx))
+            .when(self.browse.kick && self.browse.error.is_some() && !self.browse.loading, |page| {
+                page.child(ui::button("retry-kick-categories", "Retry", Some(Icon::Refresh), ButtonStyle::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_categories(false, cx))))
+            })
             .when(!self.browse.categories.is_empty(), |page| {
                 page.when_some(self.browse.error.clone(), |page, error| page.child(banner(error)))
             })
@@ -929,7 +936,12 @@ impl Root {
                         ui::icon_button("browse-back", Icon::Back, "Back to Browse", false)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.browse.selected = None;
+                                this.browse.streams_task = None;
+                                this.browse.error = None;
                                 this.browse.streams.clear();
+                                if !this.browse.loaded && !this.browse.loading {
+                                    this.load_categories(false, cx);
+                                }
                                 this.browse.streams_cursor = None;
                                 this.queue_images(cx);
                                 cx.notify();
@@ -946,6 +958,10 @@ impl Root {
                     )),
             )
             .child(content)
+            .when(self.browse.kick && self.browse.error.is_some() && !self.browse.streams_loading, |page| {
+                page.child(ui::button("retry-kick-streams", "Retry", Some(Icon::Refresh), ButtonStyle::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_category_streams(false, cx))))
+            })
             .when(self.browse.streams_cursor.is_some() && !self.browse.streams.is_empty(), |page| {
                 page.child(
                     div().flex().justify_center().pb_4().child(

@@ -9,6 +9,8 @@ mod http;
 mod images;
 mod input;
 mod kick;
+#[path = "../../core/src/kick_public.rs"]
+mod kick_public;
 #[cfg_attr(not(windows), path = "kick_web_linux.rs")]
 mod kick_web;
 mod platform;

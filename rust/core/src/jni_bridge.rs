@@ -138,8 +138,7 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_categoryStreams(
     let cat = get_str(&mut env, category_id);
     let cur = get_str(&mut env, cursor);
     let result = if plat.eq_ignore_ascii_case("kick") {
-        let page = cur.parse::<u32>().unwrap_or(1);
-        kick::category_streams(&kick::agent(), &cat, page)
+        kick::category_streams(&cat, (!cur.is_empty()).then_some(cur.as_str()))
     } else if token.is_empty() || cat.starts_with("name:") {
         twitch_public::category_streams(
             &http_agent(),
@@ -362,18 +361,20 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_loadChatAssets(
     _class: JClass,
     platform: JString,
     room_id: JString,
+    channel: JString,
     access_token: JString,
     user_id: JString,
     third_party: jboolean,
 ) -> jstring {
     let plat = get_str(&mut env, platform);
     let room = get_str(&mut env, room_id);
+    let slug = get_str(&mut env, channel);
     let token = get_str(&mut env, access_token);
     let uid = get_str(&mut env, user_id);
     let tp = third_party != 0;
     let agent = http_agent();
     let assets = if plat.eq_ignore_ascii_case("kick") {
-        emotes::load_kick_assets(&agent, (!room.is_empty()).then_some(room.as_str()), tp)
+        emotes::load_kick_assets(&agent, &slug, (!room.is_empty()).then_some(room.as_str()), tp)
     } else {
         emotes::load_twitch_assets(
             &agent,

@@ -1,10 +1,6 @@
-//! Kick, watch-only (Electron's `kick-service.ts`, without sign-in). Kick's
-//! official API has no playback address or chat feed, and Kick's site API
-//! sits behind a browser check, so channel, search and playback lookups go
-//! through Streamlink's Kick plugin (`playback/kick.rs`), which handles that
-//! check. Chat itself is Kick's public Pusher feed. Everything returned is
-//! untrusted.
-//!
+//! Kick directory, channel metadata and chat. Public reads use the same
+//! pooled client as Android. Account operations live in kick_web.
+
 //! Kick channels are keyed `kick:<slug>` wherever the app passes a channel.
 
 use std::time::Duration;
@@ -49,22 +45,8 @@ fn text(value: &Value, limit: usize) -> String {
         .collect()
 }
 
-/// Kick's own image hosts, the only ones whose pictures are shown.
-pub fn is_image_url(url: &str) -> bool {
-    url.strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .is_some_and(|host| {
-            matches!(
-                host,
-                "files.kick.com" | "stream.kick.com" | "images.kick.com" | "ext.cdn.kick.com" | "web.kick.com"
-            )
-        })
-}
-
-fn image(value: &Value) -> Option<String> {
-    let url = text(value, 400);
-    is_image_url(&url).then_some(url)
-}
+pub use crate::kick_public::is_image_url;
+use crate::kick_public::{image, thumbnail};
 
 #[derive(Clone, Debug)]
 pub struct Live {
@@ -112,7 +94,7 @@ impl Channel {
                 .get(0)
                 .map(|category| text(&category["name"], 60))
                 .unwrap_or_default(),
-            thumbnail: image(&livestream["thumbnail"]["url"]).or_else(|| image(&livestream["thumbnail"]["src"])),
+            thumbnail: thumbnail(&livestream["thumbnail"], value["id"].as_u64()),
             started: rfc3339(&livestream["start_time"]),
         });
         let mut subscriber_badges: Vec<(u64, String)> = value["subscriber_badges"]
@@ -226,27 +208,12 @@ pub fn followed_entry(value: &Value) -> Option<crate::twitch::helix::FollowedCha
                 let started = rfc3339(&value["start_time"]);
                 if started.is_empty() { rfc3339(&value["created_at"]) } else { started }
             },
-            thumbnail_url: image(&value["thumbnail"]["src"])
-                .or_else(|| image(&value["thumbnail"]["url"]))
-                .or_else(|| {
-                    value["channel_id"]
-                        .as_u64()
-                        .or_else(|| value["id"].as_u64())
-                        .filter(|&id| id > 0)
-                        .map(|id| format!("https://web.kick.com/api/v1/channels/{id}/thumbnail.jpeg?height=720"))
-                }),
+            thumbnail_url: thumbnail(&value["thumbnail"], value["channel_id"].as_u64().or_else(|| value["id"].as_u64()))
+                // Resolve missing images through the bounded image workers.
+                .or_else(|| Some(format!("kick-preview:{slug}"))),
             language: String::new(),
             tags: Vec::new(),
         }),
-    })
-}
-
-/// Kick's images come as a `srcset` string or a plain address.
-fn first_image(value: &Value) -> Option<String> {
-    ["responsive", "srcset", "url", "src"].iter().find_map(|key| {
-        let text = text(&value[*key], 4000);
-        let first = text.split(',').next()?.split_whitespace().next()?.to_owned();
-        is_image_url(&first).then_some(first)
     })
 }
 
@@ -260,7 +227,7 @@ fn category(entry: &Value) -> Option<crate::twitch::helix::Category> {
         // Marked, so Browse knows to page Kick's directory for it.
         id: format!("{PREFIX}{id}"),
         name,
-        box_art_url: first_image(&entry["banner"]),
+        box_art_url: image(&entry["banner"]),
         viewers: entry["viewers"].as_u64(),
     })
 }
@@ -278,29 +245,21 @@ pub fn categories(query: &str, page: Option<&str>) -> Result<(Vec<crate::twitch:
         return Ok((found, None));
     }
     let page: u32 = page.and_then(|page| page.parse().ok()).filter(|page| (1..=500).contains(page)).unwrap_or(1);
-    let value = crate::playback::kick::get(&format!("https://kick.com/api/v1/subcategories?page={page}"))?;
+    let value = crate::kick_public::categories(page)?;
     let found: Vec<_> = value["data"].as_array().into_iter().flatten().filter_map(category).collect();
     let next = (value["next_page_url"].is_string() && !found.is_empty()).then(|| (page + 1).to_string());
     Ok((found, next))
 }
 
-/// The address of a Kick category's live channels, most viewers first, in
-/// the directory Kick's site pages through (Electron's `getCategoryStreams`).
-pub fn category_streams_url(id: &str, after: Option<&str>) -> Result<String> {
-    let id = id.strip_prefix(PREFIX).filter(|id| !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit()));
-    let Some(id) = id else { bail!("Invalid Kick category.") };
-    let mut url =
-        format!("https://web.kick.com/api/v1/livestreams?language=en&limit=24&sort=viewer_count_desc&category_id={id}");
-    if let Some(after) = after {
-        url.push_str("&after=");
-        url.push_str(&crate::playback::kick::encode(after));
-    }
-    Ok(url)
+pub fn streams(id: &str, after: Option<&str>) -> Result<(Vec<crate::twitch::helix::FollowedChannel>, Option<String>)> {
+    let id = id.strip_prefix(PREFIX).context("Invalid Kick category.")?;
+    let value = crate::kick_public::streams(id, after)?;
+    Ok(category_streams(&value))
 }
 
 /// That directory page's channels and the cursor for the next.
 pub fn category_streams(value: &Value) -> (Vec<crate::twitch::helix::FollowedChannel>, Option<String>) {
-    let streams = value["data"]["livestreams"]
+    let streams: Vec<_> = value["data"]["livestreams"]
         .as_array()
         .into_iter()
         .flatten()
@@ -320,7 +279,7 @@ pub fn category_streams(value: &Value) -> (Vec<crate::twitch::helix::FollowedCha
                     game_name: text(&stream["category"]["name"], 60),
                     viewer_count: stream["viewer_count"].as_u64().unwrap_or(0),
                     started_at: rfc3339(&stream["start_time"]),
-                    thumbnail_url: image(&stream["thumbnail"]["src"]),
+                    thumbnail_url: thumbnail(&stream["thumbnail"], channel["id"].as_u64()),
                     language: text(&stream["language"], 8),
                     tags: stream["tags"]
                         .as_array()
@@ -334,8 +293,9 @@ pub fn category_streams(value: &Value) -> (Vec<crate::twitch::helix::FollowedCha
             })
         })
         .collect();
-    let next = text(&value["data"]["pagination"]["next_cursor"], 200);
-    (streams, (!next.is_empty()).then_some(next))
+    let next = value["data"]["pagination"]["next_cursor"].as_str()
+        .filter(|s| !streams.is_empty() && !s.is_empty() && s.len() <= 256).map(str::to_owned);
+    (streams, next)
 }
 
 /// `kick:<slug>` from `kick:slug`, `kick.com/slug` or a full Kick address.
@@ -359,7 +319,7 @@ pub fn key_from_text(text: &str) -> Option<String> {
 /// Channel lookups are shared by the chat and the player header for a while.
 static CHANNELS: std::sync::Mutex<Vec<(std::time::Instant, Channel)>> = std::sync::Mutex::new(Vec::new());
 
-/// The channel, through Streamlink's Kick plugin.
+/// The channel and chat room used by the header and chat.
 pub fn channel(slug: &str) -> Result<Channel> {
     if !is_slug(slug) {
         bail!("Invalid Kick channel.");
@@ -374,7 +334,7 @@ pub fn channel(slug: &str) -> Result<Channel> {
         }
     }
     let value = crate::playback::kick::get(&format!("https://kick.com/api/v2/channels/{slug}"))?;
-    let channel = Channel::from_json(&value).context("Kick sent an unexpected channel.")?;
+    let channel = Channel::from_json(&value).filter(|ch| ch.slug == slug).context("Kick sent an unexpected channel.")?;
     let mut cache = CHANNELS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.retain(|(at, cached)| cached.slug != slug && at.elapsed() < Duration::from_secs(60));
     cache.push((std::time::Instant::now(), channel.clone()));
@@ -492,6 +452,20 @@ mod tests {
         assert_eq!(stream.started_at, "2026-11-13T22:03:56Z");
         assert!(followed_entry(&serde_json::json!({"slug": "Bad Slug"})).is_none());
         assert!(followed_entry(&serde_json::json!({"slug": "quiet"})).unwrap().stream.is_none());
+    }
+
+    #[test]
+    fn live_cards_use_channel_ids_and_keep_supplied_images() {
+        let page = serde_json::json!({"data":{"livestreams":[
+            {"id":99, "channel":{"id":12,"slug":"test"},"thumbnail":null},
+            {"channel":{"id":13,"slug":"two"},"thumbnail":{"url":"https://files.kick.com/t.jpg"}}
+        ]}});
+        let (channels, _) = category_streams(&page);
+        assert_eq!(channels[0].stream.as_ref().unwrap().thumbnail_url.as_deref(),
+            Some("https://web.kick.com/api/v1/channels/12/thumbnail.jpeg?height=720"));
+        assert_eq!(channels[1].stream.as_ref().unwrap().thumbnail_url.as_deref(), Some("https://files.kick.com/t.jpg"));
+        let follow = followed_entry(&serde_json::json!({"slug":"test","is_live":true,"channel_id":12})).unwrap();
+        assert_eq!(channels[0].stream.as_ref().unwrap().thumbnail_url, follow.stream.unwrap().thumbnail_url);
     }
 
     #[test]

@@ -136,6 +136,8 @@ pub struct Root {
     _update_checks: Option<Task<()>>,
     /// Refusals in a row of the stored Kick account; three sign it out.
     kick_refusals: u8,
+    kick_loaded: bool,
+    kick_error: Option<SharedString>,
     _kick_info: Option<Task<()>>,
     /// The signed-in account's profile picture (Electron's account chip).
     account_image: Option<String>,
@@ -365,6 +367,8 @@ impl Root {
             update_task: None,
             _update_checks: None,
             kick_refusals: 0,
+            kick_loaded: false,
+            kick_error: None,
             _kick_info: None,
             account_image: None,
             account_image_task: None,
@@ -591,8 +595,7 @@ impl Root {
         self.channels.clear();
         self.loaded = false;
         self.loading = false;
-        self.images.clear();
-        self.image_queue.borrow_mut().clear();
+        // Keep the other service's loaded images when Twitch signs out.
         self.followed_task = None;
         self.refresh_task = None;
         self.account_image = None;
@@ -609,6 +612,7 @@ impl Root {
         self.overlay_live = None;
         self.clip_task = None;
         self.message = message.map(|text| SharedString::from(text.to_string()));
+        self.queue_images(cx);
         if let Auth::SignedIn(session) = previous {
             let agent = self.agent.clone();
             cx.background_executor()
@@ -892,7 +896,16 @@ impl Root {
                 match result {
                     Ok(Some(account)) => {
                         this.show_notice(format!("Signed in to Kick as {}.", account.username), cx);
-                        crate::preferences::update(cx, |prefs| prefs.kick_account = Some(account));
+                        this.kick_refusals = 0;
+                        this.kick_loaded = false;
+                        this.kick_error = None;
+                        this.kick_followed.clear();
+                        crate::preferences::update(cx, |prefs| {
+                            prefs.kick_account = Some(account);
+                            if prefs.platform_filter == "twitch" && !matches!(this.auth, Auth::SignedIn(_)) {
+                                prefs.platform_filter = "both".into();
+                            }
+                        });
                         this.start_kick(cx);
                     }
                     Ok(None) => {}
@@ -906,7 +919,11 @@ impl Root {
 
     fn kick_sign_out(&mut self, cx: &mut Context<Self>) {
         self.kick_task = None;
+        self.kick_refusals = 0;
+        self.kick_loaded = false;
+        self.kick_error = None;
         self.kick_followed.clear();
+        self.queue_images(cx);
         crate::preferences::update(cx, |prefs| prefs.kick_account = None);
         self.settings.update(cx, |_, cx| cx.notify());
         cx.spawn(async move |this, cx| {
@@ -934,19 +951,27 @@ impl Root {
         self.kick_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let result = load_kick_followed(cx).await;
+                let refused = matches!(result, Ok(None));
                 let keep = this.update(cx, |this, cx| this.kick_followed_loaded(result, cx)).unwrap_or(false);
                 if !keep {
                     break;
                 }
-                cx.background_executor().timer(REFRESH_EVERY).await;
+                let delay = if refused { Duration::from_secs(5) } else { REFRESH_EVERY };
+                cx.background_executor().timer(delay).await;
             }
         }));
     }
 
     /// `None` means Kick refused the account. Returns whether to keep polling.
-    fn kick_followed_loaded(&mut self, result: anyhow::Result<Option<Vec<FollowedChannel>>>, cx: &mut Context<Self>) -> bool {
+    fn kick_followed_loaded(&mut self, result: KickFollows, cx: &mut Context<Self>) -> bool {
         match result {
-            Ok(Some(channels)) => {
+            Ok(Some((account, channels))) => {
+                if crate::preferences::get(cx).kick_account.as_ref() != Some(&account) {
+                    crate::preferences::update(cx, |prefs| prefs.kick_account = Some(account));
+                    self.settings.update(cx, |_, cx| cx.notify());
+                }
+                self.kick_loaded = true;
+                self.kick_error = None;
                 self.kick_refusals = 0;
                 self.kick_followed = channels;
                 self.queue_images(cx);
@@ -958,6 +983,9 @@ impl Root {
                 if self.kick_refusals >= 3 {
                     self.kick_refusals = 0;
                     self.kick_followed.clear();
+                    self.kick_error = None;
+                    self.kick_loaded = false;
+                    self.queue_images(cx);
                     crate::preferences::update(cx, |prefs| prefs.kick_account = None);
                     self.show_notice("Kick signed you out. Sign in again in Settings.", cx);
                     self.settings.update(cx, |_, cx| cx.notify());
@@ -966,7 +994,10 @@ impl Root {
                 }
             }
             // Offline or Kick down: keep what we have.
-            Err(_) => {}
+            Err(_) => {
+                self.kick_refusals = 0;
+                self.kick_error = Some("Could not refresh your Kick follows. Try Refresh.".into());
+            }
         }
         cx.notify();
         true
@@ -1261,9 +1292,14 @@ impl Root {
         {
             let keep: HashSet<&str> = wanted.iter().map(|(url, _)| url.as_str()).collect();
             self.images.retain(|url, _| keep.contains(url.as_str()));
-            self.image_queue
-                .borrow_mut()
-                .retain(|job| keep.contains(job.url.as_str()));
+            // Rebuild waiting jobs in visible-page order. A category selected
+            // mid-download should not wait for the rest of Home or Browse.
+            // Leave the pending flag set on jobs already in flight.
+            for job in self.image_queue.borrow_mut().drain(..) {
+                if let Some(entry) = self.images.get_mut(&job.url) {
+                    entry.pending = false;
+                }
+            }
         }
 
         let mut queue = self.image_queue.borrow_mut();
@@ -1281,13 +1317,7 @@ impl Root {
                 continue;
             }
             entry.pending = true;
-            let fetch_url = if version > 0 {
-                // A new query string per period gets the current frame past caches.
-                let sep = if url.contains('?') { '&' } else { '?' };
-                format!("{url}{sep}t={version}")
-            } else {
-                url.clone()
-            };
+            let fetch_url = images::fetch_url(&url, version);
             queue.push_back(ImageJob {
                 url,
                 fetch_url,
@@ -1844,7 +1874,7 @@ impl Root {
             return Some(true);
         }
         let known = if login.starts_with(crate::kick::PREFIX) {
-            crate::preferences::get(cx).kick_account.is_some() && !self.kick_followed.is_empty()
+            crate::preferences::get(cx).kick_account.is_some() && self.kick_loaded
         } else {
             matches!(self.auth, Auth::SignedIn(_)) && self.loaded
         };
@@ -2681,13 +2711,19 @@ impl Root {
         let available = (width - 76.).max(200.);
         let columns = ((available + 16.) / 316.).floor().max(1.);
         let card_width = ((available - (columns - 1.) * 16.) / columns).floor();
-        let platform = browse::Platform::from(crate::preferences::get(cx).platform_filter.as_str());
+        let prefs = crate::preferences::get(cx);
+        let platform = browse::Platform::from(prefs.platform_filter.as_str());
+        let want_kick = platform.kick() && prefs.kick_account.is_some();
+        let want_twitch = platform.twitch() && matches!(self.auth, Auth::SignedIn(_));
         let mut live: Vec<&FollowedChannel> =
             self.followed_shown(platform).filter(|channel| channel.stream.is_some()).collect();
         live.sort_by_key(|channel| std::cmp::Reverse(channel.stream.as_ref().map_or(0, |stream| stream.viewer_count)));
         let now = auth::now();
-        let content: AnyElement = if !self.loaded {
-            note(if self.loading {
+        let ready = !live.is_empty() || ((!want_kick || self.kick_loaded) && (!want_twitch || self.loaded));
+        let content: AnyElement = if !want_kick && !want_twitch {
+            note("Sign in to this service in Settings to see followed channels.").into_any_element()
+        } else if !ready {
+            note(if self.loading || (want_kick && !self.kick_loaded && self.kick_error.is_none()) {
                 "Loading the channels you follow…"
             } else {
                 "The channels you follow could not be loaded yet."
@@ -2707,7 +2743,7 @@ impl Root {
                 )
                 .into_any_element()
         };
-        let subtitle = match (self.loaded, live.len()) {
+        let subtitle = match (ready, live.len()) {
             (false, _) => "Loading the channels you follow…".to_owned(),
             (true, 0) => "None of the channels you follow are live".to_owned(),
             (true, 1) => "1 followed channel is live".to_owned(),
@@ -2745,12 +2781,16 @@ impl Root {
                             Some(Icon::Refresh),
                             ButtonStyle::Secondary,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.load_followed(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_followed(cx);
+                            this.start_kick(cx);
+                        })),
                     ),
             )
             .when_some(self.message.clone(), |column, message| {
                 column.child(banner(message))
             })
+            .when(want_kick, |column| column.when_some(self.kick_error.clone(), |c, e| c.child(banner(e))))
             .child(content)
     }
 
@@ -3000,12 +3040,15 @@ impl Root {
                 ),
             Auth::SignedOut => panel
                 .child(note(
-                    "Sign in with Twitch to see the channels you follow. VioletWire uses Twitch's official \
-                     device sign-in, so your password never touches the app.",
+                    "Sign in to see followed channels and send chat messages. You can browse without an account.",
                 ))
                 .child(
                     button("sign-in", "Sign in with Twitch", true)
                         .on_click(cx.listener(|this, _, _, cx| this.begin_sign_in(cx))),
+                )
+                .child(
+                    button("welcome-kick", "Sign in with Kick", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.kick_sign_in(cx))),
                 ),
             Auth::Requesting => panel.child(note("Contacting Twitch…")),
             Auth::AwaitingApproval { user_code, verification_uri } => {
@@ -3341,7 +3384,9 @@ impl Render for Root {
                 .player_panel(playing, fullscreen, compact, window, cx)
                 .into_any_element(),
             // Signed out, Browse (Kick's directory) and Search still work.
-            _ if signed_in || self.section != Section::Home => {
+            _ if signed_in || self.section != Section::Home
+                || (crate::preferences::get(cx).kick_account.is_some()
+                    && !matches!(self.auth, Auth::Requesting | Auth::AwaitingApproval { .. })) => {
                 let width = f32::from(window.viewport_size().width) - sidebar_width;
                 match self.section {
                     Section::Home => self.home(width, cx).into_any_element(),
@@ -4136,7 +4181,11 @@ fn open_activation(url: &str, cx: &mut App) {
 
 /// The signed-in Kick account's followed channels, live ones with their
 /// thumbnail. `None` when Kick no longer accepts the account.
-async fn load_kick_followed(cx: &mut gpui::AsyncApp) -> anyhow::Result<Option<Vec<FollowedChannel>>> {
+type KickFollows = anyhow::Result<Option<(crate::kick_web::Account, Vec<FollowedChannel>)>>;
+
+async fn load_kick_followed(cx: &mut gpui::AsyncApp) -> KickFollows {
+    let Some(account) = crate::kick_web::account(cx).await? else { return Ok(None) };
+    let mut seen = HashSet::new();
     let mut channels: Vec<FollowedChannel> = Vec::new();
     let mut cursor: Option<String> = None;
     // Bounded, so a runaway cursor cannot loop forever.
@@ -4151,29 +4200,20 @@ async fn load_kick_followed(cx: &mut gpui::AsyncApp) -> anyhow::Result<Option<Ve
             401 => return Ok(None),
             status => anyhow::bail!("Kick answered {status}."),
         }
-        let entries = if page.is_array() { &page } else { &page["channels"] };
-        channels.extend(entries.as_array().into_iter().flatten().filter_map(crate::kick::followed_entry));
+        let page = page.get("data").filter(|v| v.is_object() || v.is_array()).unwrap_or(&page);
+        let entries = page.as_array().or_else(|| page["channels"].as_array())
+            .ok_or_else(|| anyhow!("Kick sent an unexpected followed list."))?;
+        channels.extend(entries.iter().filter_map(crate::kick::followed_entry)
+            .filter(|channel| seen.insert(channel.login.clone())));
+        let previous = cursor;
         cursor = match &page["next_cursor"] {
             serde_json::Value::String(next) if !next.is_empty() && next.len() < 200 => Some(next.clone()),
             serde_json::Value::Number(next) if next.as_u64().is_some_and(|n| n > 0) => Some(next.to_string()),
             _ => None,
         };
-        if cursor.is_none() {
+        if cursor.is_none() || cursor == previous {
             break;
         }
     }
-    // The followed list has no thumbnails; the livestream route does.
-    for channel in &mut channels {
-        let Some(slug) = crate::kick::slug(&channel.login).map(str::to_owned) else { continue };
-        let Some(stream) = channel.stream.as_mut() else { continue };
-        if let Ok((200, live)) =
-            crate::kick_web::request(cx, "GET", &format!("/api/v2/channels/{slug}/livestream"), None).await
-        {
-            stream.thumbnail_url = live["data"]["thumbnail"]["src"]
-                .as_str()
-                .filter(|url| crate::kick::is_image_url(url))
-                .map(str::to_owned);
-        }
-    }
-    Ok(Some(channels))
+    Ok(Some((account, channels)))
 }

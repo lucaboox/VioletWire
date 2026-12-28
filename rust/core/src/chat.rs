@@ -43,7 +43,7 @@ pub struct ChatMessage {
 #[allow(clippy::large_enum_variant)]
 pub enum ChatEvent {
     State { state: String },
-    Room { room_id: String },
+    Room { room_id: String, kick_chatroom_id: Option<u64> },
     Message { message: ChatMessage },
     Delete { message_id: String },
     ClearUser { login: String },
@@ -384,7 +384,7 @@ fn parse_twitch_line(line: &str) -> Option<ChatEvent> {
         "ROOMSTATE" => tags
             .get("room-id")
             .filter(|r| !r.is_empty())
-            .map(|r| ChatEvent::Room { room_id: r.clone() }),
+            .map(|r| ChatEvent::Room { room_id: r.clone(), kick_chatroom_id: None }),
         "CLEARMSG" => tags
             .get("target-msg-id")
             .filter(|id| !id.is_empty())
@@ -567,6 +567,7 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
                 &events,
                 ChatEvent::Room {
                     room_id: info.user_id.to_string(),
+                    kick_chatroom_id: (info.chatroom_id > 0).then_some(info.chatroom_id),
                 },
             );
         }

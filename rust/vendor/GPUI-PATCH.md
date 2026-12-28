@@ -8,6 +8,10 @@ cache is never modified.
 
 Local changes are restricted to:
 
+- `src/platform/windows/direct_write.rs`: respect the system font name's NUL
+  terminator, let GPUI fall back when the requested UI face is unavailable,
+  and keep DirectWrite's chosen font face for shaped fallback glyphs.
+
 - `src/elements/surface.rs`: retain a shader-readable BGRA D3D11 texture and its
   SRV; reject incompatible layouts. Preserve aspect ratio through ObjectFit.
 - `src/scene.rs`: retain the texture in Windows surface primitives.

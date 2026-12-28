@@ -7,7 +7,7 @@
 //! along as the bearer Kick's API expects. Nothing is written outside the
 //! WebView2 profile, and the token is never logged.
 //!
-//! Anonymous Kick lookups stay on Streamlink (`playback/kick.rs`).
+//! Public Kick lookups use the shared anonymous HTTP client.
 //!
 //! WebView2 setup, cookie reads and script calls pump messages while they
 //! wait, so they only run in async task bodies, never inside a GPUI update.
@@ -59,13 +59,15 @@ pub struct Account {
 impl Account {
     fn from_json(value: &Value) -> Option<Self> {
         // Signed out, Kick answers this route with an empty array.
-        let username: String = value["username"].as_str()?.chars().filter(|c| !c.is_control()).take(40).collect();
+        let value = value.get("data").filter(|v| v.is_object()).unwrap_or(value);
+        let username: String = value["username"].as_str()?.trim().chars().filter(|c| !c.is_control()).take(40).collect();
         if username.is_empty() {
             return None;
         }
         let avatar = value["profile_pic"]
             .as_str()
             .or_else(|| value["profilepic"].as_str())
+            .or_else(|| value["profilePic"].as_str())
             .filter(|url| crate::kick::is_image_url(url))
             .map(str::to_owned);
         Some(Self { username, avatar })
@@ -82,7 +84,7 @@ fn allowed_sign_in(url: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
+    if authority.contains(['@', '\\']) || (authority.contains(':') && !authority.ends_with(":443")) {
         return false;
     }
     let host = authority.split(':').next().unwrap_or_default().to_ascii_lowercase();
@@ -94,11 +96,23 @@ fn is_kick_host(host: &str) -> bool {
     host == "kick.com" || host.ends_with(".kick.com")
 }
 
-fn host_of(url: &str) -> String {
-    url.strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', '?', '#', ':']).next())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
+fn on_kick(url: &str) -> bool {
+    url == "https://kick.com" || url.starts_with("https://kick.com/")
+}
+
+/// Only a definitive rejection is evidence of expiry. An outage or a
+/// challenge page must not erase a working profile.
+fn account_response(status: i64, payload: &Value) -> Result<Option<Account>> {
+    if status == 401 || (status == 200 && payload.as_array().is_some_and(Vec::is_empty)) {
+        return Ok(None);
+    }
+    anyhow::ensure!(status == 200, "Kick could not verify the account.");
+    Account::from_json(payload).map(Some).context("Unexpected Kick account response.")
+}
+
+pub async fn account(cx: &mut AsyncApp) -> Result<Option<Account>> {
+    let (status, payload) = request(cx, "GET", "/api/v1/user", None).await?;
+    account_response(status, &payload)
 }
 
 // ----- Windows --------------------------------------------------------------
@@ -217,7 +231,7 @@ fn webview(
         builder.with_navigation_handler(|url| allowed_sign_in(&url))
     } else {
         // The hidden page only ever sits on kick.com.
-        builder.with_navigation_handler(|url| is_kick_host(&host_of(&url)))
+        builder.with_navigation_handler(|url| on_kick(&url))
     };
     builder
         .build(window)
@@ -227,13 +241,19 @@ fn webview(
 // ----- Script calls ---------------------------------------------------------
 
 /// The `session_token` cookie, decoded: Kick's bearer (`id|secret`).
-fn bearer(webview: &wry::WebView) -> Option<String> {
-    let cookie = webview
+fn bearer(webview: &wry::WebView) -> Result<Option<String>> {
+    let Some(cookie) = webview
         .cookies_for_url("https://kick.com")
-        .ok()?
+        .map_err(|_| anyhow::anyhow!("Could not read the Kick session."))?
         .into_iter()
-        .find(|cookie| cookie.name() == "session_token")?;
-    let raw = cookie.value();
+        .find(|cookie| cookie.name() == "session_token")
+    else {
+        return Ok(None);
+    };
+    decode_token(cookie.value()).map(Some).context("Invalid Kick session cookie.")
+}
+
+fn decode_token(raw: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(raw.len());
     let mut iter = raw.bytes();
     while let Some(b) = iter.next() {
@@ -277,11 +297,12 @@ async fn page_fetch(
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
     let start = format!(
         r#"(() => {{
+  if (location.origin !== "https://kick.com") return 0;
   const store = (window.__violetwire ||= {{}});
   const headers = {{ "Accept": "application/json", "X-App-Platform": "web" }};
   const bearer = {bearer};
   if (bearer !== null) headers["Authorization"] = "Bearer " + bearer;
-  const init = {{ method: {method}, headers, credentials: {credentials} }};
+  const init = {{ method: {method}, headers, credentials: "same-origin", redirect: "error" }};
   const body = {body};
   if (body !== null) {{ headers["Content-Type"] = "application/json"; init.body = body; }}
   fetch({url}, init)
@@ -293,14 +314,12 @@ async fn page_fetch(
     .catch(() => {{ store[{id}] = {{ s: -1, t: "" }}; }});
   return 1;
 }})()"#,
-        // Kick's cookies and bearer go to kick.com only.
-        bearer = bearer.filter(|_| url.starts_with('/')).map_or_else(|| "null".into(), quote),
-        credentials = quote(if url.starts_with('/') { "include" } else { "omit" }),
+        bearer = bearer.map_or_else(|| "null".into(), quote),
         method = quote(method),
         body = body.map_or_else(|| "null".into(), |body| quote(&body.to_string())),
         url = quote(url),
     );
-    evaluate(webview, cx, &start).await?;
+    anyhow::ensure!(evaluate(webview, cx, &start).await? == 1, "Kick is still loading.");
     let read = format!(
         "(() => {{ const store = window.__violetwire; const r = store && store[{id}]; if (!r) return null; delete store[{id}]; return r; }})()"
     );
@@ -347,25 +366,29 @@ async fn run_sign_in(owner: Option<isize>, cx: &mut AsyncApp) -> Result<Option<A
     let mut context = wry::WebContext::new(profile());
     let pending = Rc::new(RefCell::new(None::<String>));
     let view = webview(&mut context, &window, LOGIN_URL, true, pending.clone())?;
-    let mut next = 1;
+    let mut failures = 0;
     let account = loop {
         cx.background_executor().timer(Duration::from_millis(700)).await;
         if close_requested(&window) {
             break None;
         }
-        if let Some(url) = pending.borrow_mut().take() {
+        let popup = pending.borrow_mut().take();
+        if let Some(url) = popup {
             let _ = view.load_url(&url);
-        }
-        // Wait for Kick to land back on kick.com with its session cookie.
-        if host_of(&view.url().unwrap_or_default()) != "kick.com" {
             continue;
         }
-        let Some(token) = bearer(&view) else { continue };
-        next += 1;
-        if let Ok((200, user)) = page_fetch(&view, cx, next, "GET", "/api/v1/user", None, Some(&token)).await
-            && let Some(account) = Account::from_json(&user)
-        {
-            break Some(account);
+        // Validate from the private worker, never inject a credential into
+        // the interactive sign-in page or a social provider's document.
+        if !on_kick(&view.url().unwrap_or_default()) || bearer(&view)?.is_none() {
+            continue;
+        }
+        match account(cx).await {
+            Ok(Some(account)) => break Some(account),
+            _ => {
+                failures += 1;
+                anyhow::ensure!(failures < 4, "Kick could not verify the sign-in. Please try again.");
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
         }
     };
     drop(view);
@@ -475,10 +498,9 @@ async fn start_worker(cx: &mut AsyncApp) -> Result<Worker> {
     Ok(Worker { view, _context: context, _window: window, last_used: Cell::new(Instant::now()), next: Cell::new(1) })
 }
 
-/// A Kick API call as the signed-in viewer: `url` is a kick.com path
-/// (`/api/...`) or a `https://web.kick.com/api/...` address.
+/// A signed request on the Kick origin only.
 pub async fn request(cx: &mut AsyncApp, method: &str, url: &str, body: Option<&Value>) -> Result<(i64, Value)> {
-    if !(url.starts_with("/api/") || url.starts_with("/emotes/") || url.starts_with("https://web.kick.com/api/"))
+    if !url.starts_with("/api/") || url.contains('\\')
         || url.contains("..")
     {
         bail!("Not a Kick API address.");
@@ -487,10 +509,12 @@ pub async fn request(cx: &mut AsyncApp, method: &str, url: &str, body: Option<&V
         bail!("Unsupported request.");
     }
     let worker = worker(cx).await?;
-    let token = bearer(&worker.view);
+    let Some(token) = bearer(&worker.view)? else {
+        return Ok((401, Value::Null));
+    };
     let id = worker.next.get();
     worker.next.set(id + 1);
-    let result = page_fetch(&worker.view, cx, id, method, url, body, token.as_deref()).await;
+    let result = page_fetch(&worker.view, cx, id, method, url, body, Some(&token)).await;
     worker.last_used.set(Instant::now());
     result
 }
@@ -516,6 +540,25 @@ mod tests {
         assert!(!allowed_sign_in("https://kick.com.evil.example/"));
         assert!(!allowed_sign_in("https://kick.com@evil.example/"));
         assert!(!allowed_sign_in("https://evil.example/?next=https://kick.com"));
+    }
+
+    #[test]
+    fn only_explicit_signed_out_responses_expire_accounts() {
+        assert!(account_response(401, &Value::Null).unwrap().is_none());
+        assert!(account_response(200, &serde_json::json!([])).unwrap().is_none());
+        assert!(account_response(403, &Value::Null).is_err());
+        assert!(account_response(200, &Value::Null).is_err());
+        assert!(account_response(200, &serde_json::json!({"data":{"username":"Viewer"}})).unwrap().is_some());
+        assert!(!on_kick("https://kick.com@evil.example/"));
+        assert!(!on_kick("https://kick.com.evil.example/"));
+        assert!(!allowed_sign_in("https://kick.com:444/"));
+    }
+
+    #[test]
+    fn session_values_are_decoded_once_and_must_be_printable() {
+        assert_eq!(decode_token("1%7Csample").as_deref(), Some("1|sample"));
+        assert!(decode_token("invalid%").is_none());
+        assert!(decode_token("x%0dy").is_none());
     }
 
     #[test]

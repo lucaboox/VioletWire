@@ -55,6 +55,7 @@ object NativeCore {
     external fun loadChatAssets(
         platform: String,
         roomId: String,
+        channel: String,
         accessToken: String,
         userId: String,
         thirdParty: Boolean,
@@ -185,6 +186,7 @@ data class ChatEvent(
     val kind: String,
     val state: String? = null,
     @SerialName("room_id") val roomId: String? = null,
+    @SerialName("kick_chatroom_id") val kickChatroomId: Long? = null,
     val message: ChatMessage? = null,
     @SerialName("message_id") val messageId: String? = null,
     val login: String? = null,
@@ -318,11 +320,12 @@ object VioletWireCore {
     suspend fun loadChatAssets(
         platform: String,
         roomId: String,
+        channel: String,
         accessToken: String,
         userId: String = "",
         thirdParty: Boolean,
     ): ChatAssets = withContext(Dispatchers.IO) {
-        unwrap<ChatAssets>(NativeCore.loadChatAssets(platform, roomId, accessToken, userId, thirdParty))
+        unwrap<ChatAssets>(NativeCore.loadChatAssets(platform, roomId, channel, accessToken, userId, thirdParty))
             .getOrDefault(ChatAssets())
     }
 }

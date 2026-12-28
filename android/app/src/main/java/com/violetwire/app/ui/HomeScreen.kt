@@ -28,6 +28,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.violetwire.app.R
 import com.violetwire.app.core.ChannelItem
+import com.violetwire.app.core.LocalKick
+import com.violetwire.app.core.kickPreview
+import androidx.compose.ui.platform.LocalContext
+import coil.request.ImageRequest
+import kotlinx.coroutines.delay
 import com.violetwire.app.core.FeedLayoutMode
 import com.violetwire.app.core.SavedSession
 import com.violetwire.app.core.VioletWireCore
@@ -49,6 +54,7 @@ fun HomeScreen(
     onRefreshSession: suspend () -> SavedSession?,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 560
+    val kick = LocalKick.current
     var filter by remember { mutableStateOf(PlatformFilter.BOTH) }
     var channels by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -85,7 +91,16 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(kick.name) {
+        while (kick.name != null) {
+            kick.refresh()
+            delay(120_000)
+        }
+    }
+
     LaunchedEffect(session?.identity?.userId) {
+        refreshJob?.cancel()
+        loading = false
         channels = emptyList()
         error = null
     }
@@ -94,11 +109,14 @@ fun HomeScreen(
         if (authReady && session != null) refresh()
     }
 
-    val filtered = remember(channels, filter) {
+    val showTwitch = filter != PlatformFilter.KICK
+    val showKick = filter != PlatformFilter.TWITCH
+    val signedIn = (showTwitch && session != null) || (showKick && kick.name != null)
+    val filtered = remember(channels, filter, kick.channels) {
         when (filter) {
-            PlatformFilter.BOTH -> channels
-            PlatformFilter.TWITCH -> channels.filter { it.platform == "twitch" }
-            PlatformFilter.KICK -> channels.filter { it.platform == "kick" }
+            PlatformFilter.BOTH -> (channels + kick.channels).sortedByDescending { it.viewerCount }
+            PlatformFilter.TWITCH -> channels
+            PlatformFilter.KICK -> kick.channels
         }
     }
 
@@ -140,8 +158,11 @@ fun HomeScreen(
                     onClick = { filter = PlatformFilter.BOTH },
                 )
             }
-            if (session != null) {
-                IconButton(onClick = { refresh() }, enabled = !loading) {
+            if (signedIn) {
+                IconButton(onClick = {
+                    if (showTwitch) refresh()
+                    if (showKick) scope.launch { kick.refresh() }
+                }, enabled = !(showTwitch && loading || showKick && kick.loading)) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = VwColors.TextSecondary)
                 }
             }
@@ -149,7 +170,11 @@ fun HomeScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        if (session == null) {
+        if (showKick) kick.notice?.let { Text(it, color = Color(0xFFF87171), fontSize = 13.sp) }
+        if (showTwitch) error?.let { Text(it, color = Color(0xFFF87171), fontSize = 13.sp) }
+        if (!signedIn && showKick && kick.checking) {
+            CircularProgressIndicator(color = VwColors.Violet)
+        } else if (!signedIn) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -157,7 +182,11 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        "Sign in to Twitch",
+                        when (filter) {
+                            PlatformFilter.KICK -> "Sign in to Kick"
+                            PlatformFilter.TWITCH -> "Sign in to Twitch"
+                            PlatformFilter.BOTH -> "Sign in to Twitch or Kick"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         color = VwColors.Text,
@@ -178,17 +207,16 @@ fun HomeScreen(
                 }
             }
         } else {
-            if ((!authReady || loading) && channels.isEmpty()) {
+            if (filtered.isEmpty() && ((showTwitch && (!authReady || loading)) ||
+                (showKick && (kick.checking || kick.loading)))) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = VwColors.Violet)
                 }
-            } else if (error != null) {
-                Text(error!!, color = Color(0xFFF87171), fontSize = 13.sp)
             } else if (filtered.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (filter == PlatformFilter.KICK) {
-                            "No followed Kick channels yet."
+                            "None of your followed Kick channels are live."
                         } else {
                             "No followed channels are live right now."
                         },
@@ -271,6 +299,23 @@ fun PlatformTab(
     }
 }
 
+// Give Coil a new cache key without changing Kick's validated HTTP query.
+@Composable
+private fun KickPreview(channel: ChannelItem) {
+    val period = System.currentTimeMillis() / 300_000
+    val context = LocalContext.current
+    val url by produceState(channel.thumbnailUrl, channel.login, channel.thumbnailUrl, period) {
+        value = channel.thumbnailUrl ?: kickPreview(channel.login)
+    }
+    val model = remember(url, period, context) {
+        url?.let {
+            ImageRequest.Builder(context).data(it).memoryCacheKey("$it#$period")
+                .diskCacheKey("$it#$period").build()
+        }
+    }
+    AsyncImage(model, channel.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+}
+
 @Suppress("DEPRECATION")
 @Composable
 fun StreamCard(
@@ -299,7 +344,9 @@ fun StreamCard(
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF141418)),
         ) {
-            if (channel.thumbnailUrl != null) {
+            if (channel.platform == "kick" && channel.live) {
+                KickPreview(channel)
+            } else if (channel.thumbnailUrl != null) {
                 AsyncImage(
                     model = channel.thumbnailUrl,
                     contentDescription = channel.title,
@@ -503,7 +550,9 @@ private fun LargeStreamCard(
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF141418)),
         ) {
-            if (channel.thumbnailUrl != null) {
+            if (channel.platform == "kick" && channel.live) {
+                KickPreview(channel)
+            } else if (channel.thumbnailUrl != null) {
                 AsyncImage(
                     model = channel.thumbnailUrl,
                     contentDescription = channel.title,

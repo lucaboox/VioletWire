@@ -9,6 +9,7 @@ pub mod chat;
 pub mod emotes;
 pub mod helix;
 pub mod kick;
+mod kick_public;
 pub mod relay;
 pub mod twitch_playback;
 pub mod twitch_public;

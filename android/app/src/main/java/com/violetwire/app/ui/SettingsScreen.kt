@@ -65,6 +65,9 @@ fun SettingsScreen(
     onPrefsChanged: (AppPrefs) -> Unit,
 ) {
     val context = LocalContext.current
+    val kick = LocalKick.current
+    var showKickLogin by remember { mutableStateOf(false) }
+    if (showKickLogin) KickSignIn { showKickLogin = false }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var deviceCode by remember { mutableStateOf<DeviceCode?>(null) }
@@ -295,6 +298,31 @@ fun SettingsScreen(
                 }
                 authStatus?.let {
                     Text(it, fontSize = 12.sp, color = VwColors.TextDim)
+                }
+            }
+
+            SettingsSection("Kick account", Icons.Default.Person, cardBg, borderCol) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(painterResource(R.drawable.ic_kick), null, Modifier.size(24.dp), tint = Color.Unspecified)
+                    Text(kick.name?.let { "Signed in as $it" } ?: "Sign in for followed channels and Kick chat.",
+                        fontSize = 14.sp, color = VwColors.Text)
+                }
+                kick.notice?.let { Text(it, color = VwColors.TextDim, fontSize = 12.sp) }
+                Button(
+                    onClick = {
+                        if (kick.name == null) showKickLogin = true
+                        else scope.launch { kick.signOut() }
+                    },
+                    enabled = !kick.checking,
+                    colors = ButtonDefaults.buttonColors(containerColor = VwColors.KickGreen, contentColor = Color.Black),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(when {
+                        kick.checking -> "Checking Kick…"
+                        kick.name != null -> "Sign out of Kick"
+                        else -> "Sign in with Kick"
+                    }, fontWeight = FontWeight.SemiBold)
                 }
             }
 

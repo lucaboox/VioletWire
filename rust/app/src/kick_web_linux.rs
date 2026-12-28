@@ -33,6 +33,10 @@ pub async fn request(_cx: &mut AsyncApp, _method: &str, _url: &str, _body: Optio
     bail!(UNAVAILABLE)
 }
 
+pub async fn account(_cx: &mut AsyncApp) -> Result<Option<Account>> {
+    bail!(UNAVAILABLE)
+}
+
 pub async fn sign_out(_cx: &mut AsyncApp) -> Result<()> {
     Ok(())
 }

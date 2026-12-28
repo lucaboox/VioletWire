@@ -65,6 +65,8 @@ import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import com.violetwire.app.R
+import com.violetwire.app.core.LocalKick
+import com.violetwire.app.core.kickContent
 import com.violetwire.app.core.*
 import com.violetwire.app.ui.theme.VwColors
 import kotlinx.coroutines.delay
@@ -75,7 +77,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val MAX_MESSAGES = 350
-private val PROVIDER_ORDER = listOf("Favorites", "7TV", "Twitch", "FFZ", "BTTV", "Emoji")
+private val PROVIDER_ORDER = listOf("Favorites", "7TV", "Twitch", "Kick", "FFZ", "BTTV", "Emoji")
 
 private val EMOJI_SECTIONS: List<EmoteCategory> = listOf(
     EmoteCategory("Emoji", "Smileys", "😀", listOf("😀","😃","😄","😁","😆","😅","😂","🤣","😊","😇","🙂","😉","😍","🥰","😘","😋","😜","🤪","🤨","🧐","🤓","😎","🥳","😏","😒","😞","😔","😢","😭","😤","😠","😡","🤯","😳","🥵","🥶","😱","😨","🤔","🤭","🤫","🤥","😶","😐","😑","😬","🙄","😴","🤮","🤢","🤧","😷","🤒","🤕","🤑","🤠","😈","👻","💀","👽","🤖","🤡").map { EmoteEntry(it, "emoji:$it") }),
@@ -175,6 +177,7 @@ class ChatController(
 ) {
     var connectionState by mutableStateOf("Connecting")
     var roomId by mutableStateOf(initialRoomId)
+    var kickChatroomId by mutableStateOf<Long?>(null)
     var assets by mutableStateOf(ChatAssets())
     val messages = mutableStateListOf<ChatEntry>()
     var nextSeq by mutableLongStateOf(1L)
@@ -229,7 +232,10 @@ fun rememberChatController(
                 for (ev in events) {
                     when (ev.kind) {
                         "state" -> ev.state?.let { controller.connectionState = it }
-                        "room" -> ev.roomId?.let { if (it.isNotEmpty()) controller.roomId = it }
+                        "room" -> {
+                            ev.roomId?.let { if (it.isNotEmpty()) controller.roomId = it }
+                            controller.kickChatroomId = ev.kickChatroomId
+                        }
                         "message" -> ev.message?.let { msg ->
                             controller.messages.add(ChatEntry(controller.nextSeq++, msg))
                         }
@@ -255,7 +261,7 @@ fun rememberChatController(
     }
 
     LaunchedEffect(controller, controller.roomId, session?.token?.accessToken, prefs.thirdPartyEmotes) {
-        var activeSession = session
+        var activeSession = session.takeIf { controller.platform == "twitch" }
         if (activeSession != null && controller.platform == "twitch") {
             val nowSec = System.currentTimeMillis() / 1000L
             if (activeSession.token.expiresAt > 0 && activeSession.token.expiresAt <= nowSec + 120) {
@@ -290,6 +296,7 @@ fun rememberChatController(
         controller.assets = VioletWireCore.loadChatAssets(
             platform = controller.platform,
             roomId = resolvedRoom,
+            channel = controller.channel,
             accessToken = activeSession?.token?.accessToken.orEmpty(),
             userId = activeSession?.identity?.userId.orEmpty(),
             thirdParty = prefs.thirdPartyEmotes,
@@ -313,6 +320,7 @@ fun ChatPanel(
     onPrefsChanged: (AppPrefs) -> Unit = {},
 ) {
     val platform = controller.platform
+    val kick = LocalKick.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -449,6 +457,26 @@ fun ChatPanel(
     }
 
     fun sendCurrent() {
+        if (platform == "kick") {
+            val room = controller.kickChatroomId ?: return
+            val text = draft.text.trim()
+            if (sending || text.isBlank()) return
+            if (text.codePointCount(0, text.length) > 500) {
+                sendError = "Kick messages can be up to 500 characters."
+                return
+            }
+            sending = true
+            sendError = null
+            scope.launch {
+                try {
+                    sendError = kick.send(room, kickContent(text, assets.emotes))
+                    if (sendError == null && draft.text.trim() == text) draft = TextFieldValue("")
+                } finally {
+                    sending = false
+                }
+            }
+            return
+        }
         val s = session ?: return
         if (sending || draft.text.isBlank() || roomId.isEmpty()) return
         val textToSend = draft.text.trim()
@@ -593,7 +621,12 @@ fun ChatPanel(
             )
         }
 
-        if (platform == "twitch" && session != null && roomId.isNotEmpty() && showComposer) {
+        val canSend = when (platform) {
+            "kick" -> kick.name != null && controller.kickChatroomId != null
+            "twitch" -> session != null && roomId.isNotEmpty()
+            else -> false
+        }
+        if (canSend && showComposer) {
             // Spacious popup Emote Picker (not constrained to the narrow chat column)
             // with desktop-style left provider rail + right section rail and clear icons.
             if (emotePickerOpen) {
@@ -1283,7 +1316,7 @@ private fun ProviderRailIcon(provider: String, platform: String) {
             tint = Color(0xFFFACC15),
             modifier = Modifier.size(20.dp),
         )
-        "Twitch" -> Icon(
+        "Kick", "Twitch" -> Icon(
             painter = painterResource(if (platform == "kick") R.drawable.ic_kick else R.drawable.ic_twitch),
             contentDescription = provider,
             tint = Color.Unspecified,

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,70 +42,82 @@ fun BrowseScreen(
     onRefreshSession: suspend () -> SavedSession?,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 560
-    var platform by remember { mutableStateOf("twitch") }
+    var platform by rememberSaveable { mutableStateOf("twitch") }
     var categories by remember { mutableStateOf<List<CategoryItem>>(emptyList()) }
     var selectedCategory by remember { mutableStateOf<CategoryItem?>(null) }
     var streams by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = selectedCategory != null) {
-        selectedCategory = null
-        streams = emptyList()
-        error = null
-    }
+    var categoriesNext by remember { mutableStateOf<String?>(null) }
+    var streamsNext by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf("") }
+    var retry by remember { mutableIntStateOf(0) }
+    val token = if (platform == "twitch") session?.token?.accessToken.orEmpty() else ""
 
-    LaunchedEffect(platform, authReady, session?.token?.accessToken) {
+    fun select(category: CategoryItem?) {
+        selectedCategory = category
+        streams = emptyList()
+        streamsNext = null
+        page = ""
+        error = null
+        loading = category != null
+    }
+    fun switch(target: String) {
+        if (platform == target) return
+        platform = target
+        categories = emptyList()
+        categoriesNext = null
+        select(null)
+    }
+    BackHandler(enabled = selectedCategory != null) { select(null) }
+
+    LaunchedEffect(platform, selectedCategory?.id, page, retry, token, platform == "twitch" && !authReady) {
+        val cat = selectedCategory
         if (platform == "twitch" && session != null && !authReady) {
             loading = true
             return@LaunchedEffect
         }
-        selectedCategory = null
-        streams = emptyList()
+        if (cat == null && categories.isNotEmpty() && page.isEmpty() && error == null) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         error = null
-        val token = session?.token?.accessToken.orEmpty()
-        val first = VioletWireCore.topCategories(platform, token)
-        first.onSuccess { categories = it.categories }
-            .onFailure { err ->
-                val msg = err.message.orEmpty()
-                if (platform == "twitch" && token.isNotEmpty() &&
-                    (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))
-                ) {
-                    val renewed = onRefreshSession()
-                    val retryToken = renewed?.token?.accessToken?.takeIf { it != token }.orEmpty()
-                    VioletWireCore.topCategories(platform, retryToken)
-                        .onSuccess { categories = it.categories }
-                        .onFailure { error = it.message }
-                } else {
-                    error = msg.ifEmpty { "Could not load categories." }
-                }
+        suspend fun load(access: String): Throwable? {
+            if (cat == null) {
+                return VioletWireCore.topCategories(platform, access, page).onSuccess { result ->
+                    categories = (if (page.isEmpty()) result.categories else categories + result.categories)
+                        .distinctBy { it.id }
+                    categoriesNext = result.cursor?.takeIf { it != page && result.categories.isNotEmpty() }
+                }.exceptionOrNull()
             }
+            return VioletWireCore.categoryStreams(platform, access, cat.id, page).onSuccess { result ->
+                streams = (if (page.isEmpty()) result.streams else streams + result.streams)
+                    .distinctBy { it.login }
+                streamsNext = result.cursor?.takeIf { it != page && result.streams.isNotEmpty() }
+            }.exceptionOrNull()
+        }
+        var failure = load(token)
+        val msg = failure?.message.orEmpty()
+        if (platform == "twitch" && token.isNotEmpty() &&
+            (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))) {
+            val renewed = onRefreshSession()
+            failure = load(renewed?.token?.accessToken?.takeIf { it != token }.orEmpty())
+        }
+        error = failure?.let { it.message ?: "Could not load the directory." }
         loading = false
     }
 
-    LaunchedEffect(selectedCategory?.id, platform, session?.token?.accessToken) {
-        val cat = selectedCategory ?: return@LaunchedEffect
-        loading = true
-        error = null
-        val token = session?.token?.accessToken.orEmpty()
-        val first = VioletWireCore.categoryStreams(platform, token, cat.id)
-        first.onSuccess { streams = it.streams }
-            .onFailure { err ->
-                val msg = err.message.orEmpty()
-                if (platform == "twitch" && token.isNotEmpty() &&
-                    (msg.contains("unauthorized", ignoreCase = true) || msg.contains("401"))
-                ) {
-                    val renewed = onRefreshSession()
-                    val retryToken = renewed?.token?.accessToken?.takeIf { it != token }.orEmpty()
-                    VioletWireCore.categoryStreams(platform, retryToken, cat.id)
-                        .onSuccess { streams = it.streams }
-                        .onFailure { error = it.message }
-                } else {
-                    error = msg.ifEmpty { "Could not load streams." }
+    val next = if (selectedCategory == null) categoriesNext else streamsNext
+    fun androidx.compose.foundation.lazy.grid.LazyGridScope.more() {
+        if (next != null && error == null) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                TextButton(onClick = { page = next }, enabled = !loading) {
+                    Text(if (loading) "Loading…" else "Load more")
                 }
             }
-        loading = false
+        }
     }
 
     Column(
@@ -116,11 +130,7 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = {
-                    selectedCategory = null
-                    streams = emptyList()
-                    error = null
-                }) {
+                IconButton(onClick = { select(null) }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = VwColors.Text)
                 }
                 Text(
@@ -143,27 +153,30 @@ fun BrowseScreen(
                     selected = platform == "twitch",
                     accent = VwColors.TwitchPurple,
                     iconRes = R.drawable.ic_twitch,
-                    onClick = { platform = "twitch" },
+                    onClick = { switch("twitch") },
                 )
                 PlatformTab(
                     label = "Kick",
                     selected = platform == "kick",
                     accent = VwColors.KickGreen,
                     iconRes = R.drawable.ic_kick,
-                    onClick = { platform = "kick" },
+                    onClick = { switch("kick") },
                 )
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        if (loading) {
+        error?.let { message ->
+            Text(message, color = Color(0xFFF87171), fontSize = 13.sp)
+            TextButton(onClick = { retry++ }) { Text("Retry") }
+        }
+        if (loading && page.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = VwColors.Violet)
             }
-        } else if (error != null) {
-            Text(error!!, color = Color(0xFFF87171), fontSize = 13.sp)
         } else if (selectedCategory != null) {
+            if (streams.isEmpty() && error == null) Text("No live channels in this category.", color = VwColors.TextDim)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (isWide) 2 else 1),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -175,6 +188,7 @@ fun BrowseScreen(
                         onOpenChannel(ch.platform, ch.login, ch.displayName, ch.id)
                     }
                 }
+                more()
             }
         } else if (feedLayout == FeedLayoutMode.LARGE) {
             // Large poster grid for categories (no boxes/borders)
@@ -188,7 +202,7 @@ fun BrowseScreen(
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedCategory = cat },
+                            .clickable { select(cat) },
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Box(
@@ -226,6 +240,7 @@ fun BrowseScreen(
                         }
                     }
                 }
+                more()
             }
         } else {
             // Borderless horizontal category rows (1 column folded, 2 columns unfolded)
@@ -240,7 +255,7 @@ fun BrowseScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedCategory = cat }
+                            .clickable { select(cat) }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -283,6 +298,7 @@ fun BrowseScreen(
                         }
                     }
                 }
+                more()
             }
         }
     }

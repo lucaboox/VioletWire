@@ -190,7 +190,7 @@ impl DirectWriteTextSystem {
             components
                 .factory
                 .GetSystemFontCollection(false, &mut result, true)?;
-            result.unwrap()
+            result.context("No system font collection")?
         };
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
         let custom_font_collection = unsafe {
@@ -231,7 +231,7 @@ impl PlatformTextSystem for DirectWriteTextSystem {
             Ok(*font_id)
         } else {
             let mut lock = RwLockUpgradableReadGuard::upgrade(lock);
-            let font_id = lock.select_font(font);
+            let font_id = lock.select_font(font).context("DirectWrite could not resolve this font")?;
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -453,52 +453,33 @@ impl DirectWriteState {
                 .log_err()
                 .is_some()
         } {
-            self.system_font_collection = collection.unwrap();
+            if let Some(collection) = collection {
+                self.system_font_collection = collection;
+            }
         }
     }
 
-    fn select_font(&mut self, target_font: &Font) -> FontId {
-        unsafe {
-            if target_font.family == ".SystemUIFont" {
-                let family = self.system_ui_font_name.clone();
-                self.find_font_id(
-                    family.as_ref(),
-                    target_font.weight,
-                    target_font.style,
-                    &target_font.features,
-                    target_font.fallbacks.as_ref(),
-                )
-                .unwrap()
+    fn select_font(&mut self, target_font: &Font) -> Option<FontId> {
+        let system = self.system_ui_font_name.clone();
+        let family = font_name_with_fallbacks(target_font.family.as_ref(), system.as_ref());
+        // A system UI family or style can be unavailable. Let TextSystem
+        // try its normal fallback stack if neither lookup succeeds.
+        let mut lookup = |name: &str| unsafe {
+            self.find_font_id(
+                name,
+                target_font.weight,
+                target_font.style,
+                &target_font.features,
+                target_font.fallbacks.as_ref(),
+            )
+        };
+        lookup(family).or_else(|| {
+            if family == system.as_ref() {
+                None
             } else {
-                let family = self.system_ui_font_name.clone();
-                self.find_font_id(
-                    font_name_with_fallbacks(target_font.family.as_ref(), family.as_ref()),
-                    target_font.weight,
-                    target_font.style,
-                    &target_font.features,
-                    target_font.fallbacks.as_ref(),
-                )
-                .unwrap_or_else(|| {
-                    #[cfg(any(test, feature = "test-support"))]
-                    {
-                        panic!("ERROR: {} font not found!", target_font.family);
-                    }
-                    #[cfg(not(any(test, feature = "test-support")))]
-                    {
-                        log::error!("{} not found, use {} instead.", target_font.family, family);
-                        self.get_font_id_from_font_collection(
-                            family.as_ref(),
-                            target_font.weight,
-                            target_font.style,
-                            &target_font.features,
-                            target_font.fallbacks.as_ref(),
-                            true,
-                        )
-                        .unwrap()
-                    }
-                })
+                lookup(system.as_ref())
             }
-        }
+        })
     }
 
     unsafe fn find_font_id(
@@ -1456,17 +1437,17 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     ) -> windows::core::Result<()> {
         let glyphrun = unsafe { &*glyphrun };
         let glyph_count = glyphrun.glyphCount as usize;
-        if glyph_count == 0 || glyphrun.fontFace.is_none() {
+        if glyph_count == 0 {
             return Ok(());
         }
         let desc = unsafe { &*glyphrundescription };
         let context = unsafe {
             &mut *(clientdrawingcontext as *const RendererContext as *mut RendererContext)
         };
-        let font_face = glyphrun.fontFace.as_ref().unwrap();
-        // This `cast()` action here should never fail since we are running on Win10+, and
-        // `IDWriteFontFace3` requires Win10
-        let font_face = &font_face.cast::<IDWriteFontFace3>().unwrap();
+        let Some(font_face) = glyphrun.fontFace.as_ref() else {
+            return Ok(());
+        };
+        let font_face = &font_face.cast::<IDWriteFontFace3>()?;
         let Some((font_identifier, font_struct, color_font)) =
             get_font_identifier_and_font_struct(font_face, &self.locale)
         else {
@@ -1480,7 +1461,21 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
         {
             *id
         } else {
-            context.text_system.select_font(&font_struct)
+            // DirectWrite has already shaped the run with this face. A
+            // second family lookup can fail for fallback faces, and a
+            // substitute would interpret the glyph indices incorrectly.
+            let system = &mut *context.text_system;
+            let id = FontId(system.fonts.len());
+            let features = unsafe { system.components.factory.CreateTypography()? };
+            system.fonts.push(FontInfo {
+                font_family: font_struct.family.to_string(),
+                font_face: font_face.clone(),
+                features,
+                fallbacks: None,
+                is_system_font: true,
+            });
+            system.font_id_by_identifier.insert(font_identifier, id);
+            id
         };
 
         let glyph_ids = unsafe { std::slice::from_raw_parts(glyphrun.glyphIndices, glyph_count) };
@@ -1832,8 +1827,9 @@ fn get_system_ui_font_name() -> SharedString {
             // Segoe UI is the Windows font intended for user interface text strings.
             "Segoe UI".into()
         } else {
-            let font_name = String::from_utf16_lossy(&info.lfFaceName);
-            font_name.trim_matches(char::from(0)).to_owned().into()
+            // LOGFONTW is NUL-terminated. Ignore any unused buffer tail.
+            let end = info.lfFaceName.iter().position(|&c| c == 0).unwrap_or(info.lfFaceName.len());
+            String::from_utf16_lossy(&info.lfFaceName[..end]).into()
         };
         log::info!("Use {} as UI font.", font_family);
         font_family

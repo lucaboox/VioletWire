@@ -17,7 +17,26 @@ const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 /// Chat draws emotes at most ~40 px tall; twice that and more for high DPI.
 const MAX_EMOTE_HEIGHT: u32 = 128;
 
+/// Only Twitch allows cache busting. Kick rejects extra query parameters
+/// with HTTP 400. The queue still re-fetches its original URL each period.
+pub fn fetch_url(url: &str, version: u64) -> String {
+    if version > 0 && is_twitch_image_url(url) {
+        let sep = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{sep}t={version}")
+    } else {
+        url.to_owned()
+    }
+}
+
 pub fn fetch(agent: &ureq::Agent, url: &str) -> Result<Arc<Image>> {
+    let resolved;
+    let url = if let Some(slug) = url.strip_prefix("kick-preview:").filter(|s| crate::kick::is_slug(s)) {
+        let live = crate::kick_public::public(&format!("https://kick.com/api/v2/channels/{slug}/livestream"))?;
+        resolved = crate::kick_public::image(&live["data"]["thumbnail"]).context("Missing Kick preview.")?;
+        &resolved
+    } else {
+        url
+    };
     if !is_twitch_image_url(url) && !crate::kick::is_image_url(url) {
         bail!("Refused an image outside Twitch's and Kick's CDNs.");
     }
@@ -391,6 +410,15 @@ pub fn decoded_bytes(image: &RenderImage) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_keeps_kick_query_intact_and_versions_twitch_only() {
+        let kick = "https://web.kick.com/api/v1/channels/123/thumbnail.jpeg?height=720";
+        let twitch = "https://static-cdn.jtvnw.net/previews/live.jpg";
+        assert_eq!(super::fetch_url(kick, 42), kick);
+        assert_eq!(super::fetch_url(twitch, 0), twitch);
+        assert_eq!(super::fetch_url(twitch, 42), format!("{twitch}?t=42"));
+    }
+
     use super::*;
     fn animated_webp(canvas: (u32, u32), frames: &[(image::RgbaImage, u32, u32, bool)]) -> Vec<u8> {
         fn uint24(out: &mut Vec<u8>, value: u32) {

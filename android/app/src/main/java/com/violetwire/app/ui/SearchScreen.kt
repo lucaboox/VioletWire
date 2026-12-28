@@ -25,6 +25,7 @@ import com.violetwire.app.core.SearchResults
 import com.violetwire.app.core.VioletWireCore
 import com.violetwire.app.ui.theme.VwColors
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 @Composable
 fun SearchScreen(
@@ -41,13 +42,25 @@ fun SearchScreen(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun switch(target: String) {
+        if (platform == target) return
+        searchJob?.cancel()
+        platform = target
+        results = null
+        error = null
+        loading = false
+    }
+
     fun runSearch() {
         val q = query.trim()
         if (q.isEmpty()) return
-        scope.launch {
+        searchJob?.cancel()
+        searchJob = scope.launch {
             loading = true
             error = null
-            val token = session?.token?.accessToken.orEmpty()
+            val token = if (platform == "twitch") session?.token?.accessToken.orEmpty() else ""
             VioletWireCore.search(platform, token, q)
                 .onSuccess { results = it }
                 .onFailure { err ->
@@ -83,14 +96,14 @@ fun SearchScreen(
                 selected = platform == "twitch",
                 accent = VwColors.TwitchPurple,
                 iconRes = R.drawable.ic_twitch,
-                onClick = { platform = "twitch" },
+                onClick = { switch("twitch") },
             )
             PlatformTab(
                 label = "Kick",
                 selected = platform == "kick",
                 accent = VwColors.KickGreen,
                 iconRes = R.drawable.ic_kick,
-                onClick = { platform = "kick" },
+                onClick = { switch("kick") },
             )
         }
 
@@ -133,7 +146,7 @@ fun SearchScreen(
                 verticalArrangement = Arrangement.spacedBy(if (feedLayout == FeedLayoutMode.LARGE) 16.dp else 6.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                items(results!!.channels, key = { "${it.platform}:${it.login}" }) { ch ->
+                items(results!!.channels.distinctBy { it.login }, key = { "${it.platform}:${it.login}" }) { ch ->
                     StreamCard(ch, large = feedLayout == FeedLayoutMode.LARGE) {
                         onOpenChannel(ch.platform, ch.login, ch.displayName, ch.id)
                     }

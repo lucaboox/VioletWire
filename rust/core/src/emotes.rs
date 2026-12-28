@@ -279,8 +279,29 @@ pub fn load_twitch_assets(
     assets
 }
 
-pub fn load_kick_assets(agent: &ureq::Agent, kick_user_id: Option<&str>, third_party: bool) -> ChatAssets {
+fn add_kick_emotes(assets: &mut ChatAssets, sets: &Value) {
+    for set in sets.as_array().into_iter().flatten().take(32) {
+        let label = crate::short_message(set["name"].as_str().unwrap_or("Kick"));
+        let emotes = set["emotes"].as_array().into_iter().flatten().take(2000)
+            .filter_map(|emote| {
+                let id = emote["id"].as_u64()?;
+                let name = emote["name"].as_str()?;
+                if name.is_empty() || name.len() > 64 || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return None;
+                }
+                Some(EmoteEntry { code: name.to_owned(), url: format!("https://files.kick.com/emotes/{id}/fullsize") })
+            }).collect();
+        push_category(assets, "Kick", &label, crate::kick_public::image(&set["user"]["profile_pic"]), emotes);
+    }
+}
+
+pub fn load_kick_assets(agent: &ureq::Agent, channel: &str, kick_user_id: Option<&str>, third_party: bool) -> ChatAssets {
     let mut assets = ChatAssets::default();
+    if crate::is_kick_slug(channel)
+        && let Ok(sets) = crate::kick_public::public(&format!("https://kick.com/emotes/{channel}"))
+    {
+        add_kick_emotes(&mut assets, &sets);
+    }
     if !third_party {
         return assets;
     }

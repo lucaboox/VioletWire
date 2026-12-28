@@ -1,7 +1,5 @@
-//! Kick lookups run through Streamlink's Kick plugin (`kick-helper.py`),
-//! which deals with Kick's browser check. One helper process stays up and
-//! answers one request at a time, so a check is solved once and its cookies
-//! serve the rest, and Python starts only once.
+//! Native Kick lookups first. Keep Streamlink as a compatibility fallback
+//! for streams or metadata the public endpoints cannot serve.
 use super::{job::Job, tools};
 use crate::platform::Background as _;
 use anyhow::{Context as _, Result, bail};
@@ -128,7 +126,8 @@ pub fn get(url: &str) -> Result<Value> {
     if !(url.starts_with("https://kick.com/") || url.starts_with("https://web.kick.com/")) {
         bail!("Not a Kick address.");
     }
-    query(serde_json::json!({"kind": "get", "url": url}))
+    crate::kick_public::public(url).map(|v| (*v).clone())
+        .or_else(|_| query(serde_json::json!({"kind": "get", "url": url})))
 }
 
 /// Stops the helper (at exit).
@@ -141,6 +140,9 @@ pub fn streams(slug: &str) -> Result<Vec<super::twitch::Variant>> {
     if !crate::kick::is_slug(slug) {
         bail!("Invalid Kick channel.");
     }
+    if let Ok(variants) = native_streams(slug) {
+        return Ok(variants);
+    }
     let value = query(serde_json::json!({"kind": "streams", "slug": slug}))?;
     if value.as_object().is_none_or(serde_json::Map::is_empty) {
         return Err(super::resolver::Offline.into());
@@ -152,8 +154,7 @@ pub fn streams(slug: &str) -> Result<Vec<super::twitch::Variant>> {
         .filter(|(name, _)| super::resolver::is_quality(name))
         .filter_map(|(name, url)| {
             let url = url.as_str()?;
-            let host = url.strip_prefix("https://")?.split(['/', '?']).next()?;
-            host.ends_with(".live-video.net").then(|| super::twitch::Variant {
+            crate::kick_public::media(url).then(|| super::twitch::Variant {
                 name: name.clone(),
                 url: url.to_owned(),
                 bandwidth: 0,
@@ -173,6 +174,24 @@ pub fn streams(slug: &str) -> Result<Vec<super::twitch::Variant>> {
     if variants.is_empty() {
         bail!("Kick's playlist listed no qualities.");
     }
+    Ok(variants)
+}
+
+/// Share the channel request with chat. Never pass a signed URL to a
+/// helper or return an HTTP error containing one to the UI.
+fn native_streams(slug: &str) -> Result<Vec<super::twitch::Variant>> {
+    let data = crate::kick_public::public(&format!("https://kick.com/api/v2/channels/{slug}"))?;
+    anyhow::ensure!(data["livestream"].is_object() && data["livestream"]["is_live"] != false,
+        "Kick did not return a live stream.");
+    let url = data["playback_url"].as_str().filter(|url| crate::kick_public::media(url))
+        .context("Missing Kick playlist.")?;
+    let mut response = crate::kick::agent().get(url).call().context("Kick playlist unavailable.")?;
+    anyhow::ensure!(response.status().is_success(), "Kick playlist unavailable.");
+    let text = response.body_mut().with_config().limit(256 * 1024).read_to_string()
+        .context("Could not read Kick playlist.")?;
+    let mut variants = super::twitch::parse_master(&text);
+    variants.retain(|v| crate::kick_public::media(&v.url));
+    anyhow::ensure!(!variants.is_empty(), "No supported Kick qualities.");
     Ok(variants)
 }
 
