@@ -293,9 +293,8 @@ impl Relay {
             }
         };
         let parsed = parse(&text, &session.upstream, session.low_latency);
-        if parsed.ended {
-            session.ended.store(true, Ordering::Release);
-        }
+        // A passing 404 must not leave a stream that came back marked offline.
+        session.ended.store(parsed.ended, Ordering::Release);
         session
             .ad_break
             .store(parsed.segments.last().is_some_and(|s| s.ad), Ordering::Release);
@@ -338,6 +337,7 @@ impl Relay {
 
 struct ParsedSegment {
     key: String,
+    discontinuity: bool,
     tags: Vec<String>,
     uri: String,
     uri_key: String,
@@ -462,14 +462,22 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
         media_sequence: None,
         ended: false,
     };
-    let mut tags = Vec::new();
+    let (mut tags, mut discontinuity) = (Vec::new(), false);
+    let mut byte_range: Option<String> = None;
     let (mut duration, mut title, mut date): (Option<f64>, String, Option<f64>) =
         (None, String::new(), None);
     let (mut key_tag, mut map_tag): (Option<String>, Option<String>) = (None, None);
     let mut previous_date: Option<f64> = None;
 
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if line == "#EXT-X-ENDLIST" {
+        if line == "#EXT-X-DISCONTINUITY" {
+            discontinuity = true;
+        } else if line == "#EXT-X-GAP" {
+            tags.push(line.to_owned());
+        } else if line.starts_with("#EXT-X-BYTERANGE:") {
+            byte_range = Some(line.to_owned());
+            tags.push(line.to_owned());
+        } else if line == "#EXT-X-ENDLIST" {
             parsed.ended = true;
         } else if let Some(v) = line.strip_prefix("#EXT-X-VERSION:") {
             parsed.version = v.trim().parse().unwrap_or(3);
@@ -512,6 +520,7 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
             seg_tags.push(format!("#EXTINF:{length:.3},live"));
             parsed.segments.push(ParsedSegment {
                 key,
+                discontinuity: false,
                 tags: seg_tags,
                 uri_key: uri_key(&uri),
                 uri,
@@ -526,7 +535,8 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
             let key = match (parsed.media_sequence, date) {
                 (Some(first), _) => format!("seq:{}", first + parsed.segments.len() as u64),
                 (None, Some(d)) => format!("pdt:{d}"),
-                (None, None) => uri_key(&uri),
+                // Ranges of one file share an address.
+                (None, None) => format!("{}|{}", uri_key(&uri), byte_range.as_deref().unwrap_or("")),
             };
             let ad = title.contains("Amazon")
                 || date.is_some_and(|d| ads.iter().any(|(s, e)| d >= *s && d < *e));
@@ -535,6 +545,7 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
             previous_date = date;
             parsed.segments.push(ParsedSegment {
                 key,
+                discontinuity,
                 tags: seg_tags,
                 uri_key: uri_key(&uri),
                 uri,
@@ -542,7 +553,7 @@ fn parse(text: &str, base: &str, low_latency: bool) -> Parsed {
                 ad,
                 prefetch: false,
             });
-            (duration, date) = (None, None);
+            (discontinuity, duration, date, byte_range) = (false, None, None, None);
             title.clear();
         }
     }
@@ -643,7 +654,8 @@ impl Playlist {
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         self.remember(seg.key, sequence);
-        let discontinuity = self.pending_discontinuity && !self.segments.is_empty();
+        let discontinuity =
+            (seg.discontinuity || self.pending_discontinuity) && !self.segments.is_empty();
         self.pending_discontinuity = false;
         self.segments.push_back(Segment {
             sequence,
@@ -741,5 +753,26 @@ mod tests {
         assert!(rendered.contains("#EXT-X-DISCONTINUITY\n"));
         assert!(rendered.contains("14.ts"));
         assert_eq!(ads.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn keeps_the_streams_own_discontinuities() {
+        let ads = AtomicU32::new(0);
+        let mut list = Playlist::default();
+        let initial = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2.0,live\n10.ts\n#EXTINF:2.0,live\n11.ts\n#EXTINF:2.0,live\n12.ts\n";
+        assert!(list.begin(parse(initial, "https://up/a.m3u8", true), &ads));
+        let next = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:11\n#EXTINF:2.0,live\n11.ts\n#EXTINF:2.0,live\n12.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.0,live\n13.ts\n#EXTINF:2.0,live\n14.ts\n";
+        list.merge(parse(next, "https://up/a.m3u8", true), &ads);
+        let rendered = list.render().unwrap();
+        assert_eq!(rendered.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert!(rendered.contains("#EXT-X-DISCONTINUITY\n#EXTINF:2.0,live\nhttps://up/13.ts"));
+    }
+
+    #[test]
+    fn keeps_byte_ranges_of_one_file_apart() {
+        let text = "#EXTM3U\n#EXTINF:2.0,live\n#EXT-X-BYTERANGE:100@0\na.mp4\n#EXTINF:2.0,live\n#EXT-X-BYTERANGE:100@100\na.mp4\n";
+        let parsed = parse(text, "https://up/a.m3u8", true);
+        assert_ne!(parsed.segments[0].key, parsed.segments[1].key);
+        assert!(parsed.segments[1].tags.iter().any(|t| t == "#EXT-X-BYTERANGE:100@100"));
     }
 }

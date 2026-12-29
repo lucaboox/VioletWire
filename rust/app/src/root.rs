@@ -138,7 +138,6 @@ pub struct Root {
     kick_refusals: u8,
     kick_loaded: bool,
     kick_error: Option<SharedString>,
-    _kick_info: Option<Task<()>>,
     /// The signed-in account's profile picture (Electron's account chip).
     account_image: Option<String>,
     account_image_task: Option<Task<()>>,
@@ -369,7 +368,6 @@ impl Root {
             kick_refusals: 0,
             kick_loaded: false,
             kick_error: None,
-            _kick_info: None,
             account_image: None,
             account_image_task: None,
             window_observer: None,
@@ -1005,7 +1003,8 @@ impl Root {
 
     /// A Kick channel's title, viewers and picture for the header.
     fn load_kick_info(&mut self, slug: String, cx: &mut Context<Self>) {
-        self._kick_info = Some(cx.spawn(async move |this, cx| {
+        // Not a single held task: a multistream line-up asks for several at once.
+        cx.spawn(async move |this, cx| {
             let channel = cx
                 .background_executor()
                 .spawn(async move { crate::kick::channel(&slug) })
@@ -1019,7 +1018,8 @@ impl Root {
                 cx.notify();
             })
             .ok();
-        }));
+        })
+        .detach();
     }
 
     /// Hovering a live channel starts looking it up, so a click plays sooner

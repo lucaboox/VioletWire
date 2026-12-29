@@ -117,6 +117,26 @@ pub fn resolve(agent: &ureq::Agent, login: &str) -> Result<Vec<Variant>> {
     Ok(variants)
 }
 
+/// `720p60` -> (720, 60); a name without a frame rate counts as 30.
+fn height_and_rate(name: &str) -> Option<(u32, u32)> {
+    let (height, rate) = name.split_once('p')?;
+    let rate = if rate.is_empty() { 30 } else { rate.parse().ok()? };
+    Some((height.parse().ok()?, rate))
+}
+
+/// The nearest quality to one the channel does not offer: the same height at
+/// another frame rate, else the best below it, else the smallest. Falling back
+/// to the best would spend far more mobile data than was asked for.
+fn nearest<'a>(variants: &'a [Variant], quality: &str) -> Option<&'a Variant> {
+    let (wanted, wanted_rate) = height_and_rate(quality)?;
+    let sized = || variants.iter().filter_map(|v| Some((height_and_rate(&v.name)?, v)));
+    sized()
+        .filter(|((height, _), _)| *height <= wanted)
+        .max_by_key(|((height, rate), _)| (*height, std::cmp::Reverse(rate.abs_diff(wanted_rate))))
+        .or_else(|| sized().min_by_key(|(size, _)| *size))
+        .map(|(_, v)| v)
+}
+
 pub fn choose<'a>(variants: &'a [Variant], quality: &str) -> Option<&'a Variant> {
     if quality == "best" || quality.is_empty() {
         return variants
@@ -127,6 +147,7 @@ pub fn choose<'a>(variants: &'a [Variant], quality: &str) -> Option<&'a Variant>
     variants
         .iter()
         .find(|v| v.name.eq_ignore_ascii_case(quality))
+        .or_else(|| nearest(variants, quality))
         .or_else(|| {
             variants
                 .iter()
@@ -241,7 +262,7 @@ fn parse_attrs(list: &str) -> HashMap<String, String> {
     found
 }
 
-fn percent_encode(input: &str) -> String {
+pub(crate) fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -277,5 +298,20 @@ https://video-weaver.example/audio.m3u8
         assert_eq!(variants[2].name, "audio_only");
         assert_eq!(choose(&variants, "720p60").unwrap().name, "720p60");
         assert_eq!(choose(&variants, "best").unwrap().name, "1080p60");
+        assert_eq!(choose(&variants, "audio_only").unwrap().name, "audio_only");
+    }
+
+    #[test]
+    fn a_missing_quality_falls_back_to_the_nearest_one() {
+        let variants: Vec<Variant> = ["1080p60", "720p60", "720p", "360p", "audio_only"]
+            .into_iter()
+            .map(|name| Variant { name: name.into(), url: String::new(), bandwidth: 0 })
+            .collect();
+        let pick = |quality: &str| choose(&variants, quality).unwrap().name.as_str();
+        assert_eq!(pick("480p"), "360p");
+        assert_eq!(pick("1080p"), "1080p60");
+        assert_eq!(pick("720p30"), "720p");
+        assert_eq!(pick("160p"), "360p");
+        assert_eq!(pick("unknown"), "1080p60");
     }
 }

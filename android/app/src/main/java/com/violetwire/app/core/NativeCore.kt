@@ -1,5 +1,6 @@
 package com.violetwire.app.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -291,8 +292,18 @@ object VioletWireCore {
         channel: String,
         quality: String = "best",
         lowLatency: Boolean = true,
-    ): Result<ResolvedPlayback> = withContext(Dispatchers.IO) {
-        unwrap(NativeCore.openStream(platform, channel, quality, lowLatency))
+    ): Result<ResolvedPlayback> {
+        var opened: ResolvedPlayback? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                unwrap<ResolvedPlayback>(NativeCore.openStream(platform, channel, quality, lowLatency))
+                    .onSuccess { opened = it }
+            }
+        } catch (cancelled: CancellationException) {
+            // The native call cannot be interrupted, so nobody else will free its relay session.
+            opened?.let { stopRelay(it.relaySessionId) }
+            throw cancelled
+        }
     }
 
     fun stopRelay(sessionId: Long) = NativeCore.stopRelay(sessionId)

@@ -5,7 +5,6 @@ use super::model::{EmoteRange, Event, Message, Reply};
 use serde_json::Value;
 use std::{
     io::ErrorKind,
-    net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -52,7 +51,7 @@ pub fn spawn(slug: String, history: usize, cancelled: Arc<AtomicBool>, tx: SyncS
                 }
             }
             if let Some(channel) = &channel {
-                let _ = run(&agent, channel, &cancelled, &tx);
+                let _ = run(&agent, channel, &cancelled, &tx, &mut attempt);
             }
             if cancelled.load(Ordering::Acquire) {
                 break;
@@ -66,21 +65,19 @@ pub fn spawn(slug: String, history: usize, cancelled: Arc<AtomicBool>, tx: SyncS
     });
 }
 
+/// `attempt` returns to zero once subscribed, so a later drop reconnects quickly.
 fn run(
     agent: &ureq::Agent,
     channel: &crate::kick::Channel,
     stop: &AtomicBool,
     tx: &SyncSender<Event>,
+    attempt: &mut u32,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(channel.chatroom_id > 0, "Kick channel has no chat room");
     let (key, cluster) = crate::kick::chat_connection(agent, channel.id)
         .unwrap_or_else(|_| (FALLBACK.0.to_owned(), FALLBACK.1.to_owned()));
     let host = format!("ws-{cluster}.pusher.com");
-    let addr = (host.as_str(), 443)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No chat address"))?;
-    let socket = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    let socket = super::connection::connect(&host, 443)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
     let tls = native_tls::TlsConnector::new()?.connect(&host, socket)?;
@@ -132,6 +129,7 @@ fn run(
         match event {
             "pusher:ping" => socket.send(Frame::text(r#"{"event":"pusher:pong","data":{}}"#))?,
             "pusher_internal:subscription_succeeded" => {
+                *attempt = 0;
                 let _ = tx.try_send(Event::State("Connected"));
             }
             "pusher:error" => anyhow::bail!("Kick chat closed the connection"),

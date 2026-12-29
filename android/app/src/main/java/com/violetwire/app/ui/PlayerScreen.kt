@@ -60,6 +60,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -136,9 +138,26 @@ fun PlayerScreen(
     }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+
+    fun isVisible() = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    // Jump to the live edge and play. An idle player (after an error) needs preparing first.
+    fun playLive() {
+        if (playback == null) return
+        exoPlayer.seekToDefaultPosition()
+        if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
     }
 
     DisposableEffect(exoPlayer) {
@@ -151,7 +170,23 @@ fun PlayerScreen(
                 }
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Another app took the audio, or headphones were unplugged.
+                if (!playWhenReady &&
+                    (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                ) {
+                    isPaused = true
+                }
+            }
+
             override fun onPlayerError(playbackError: PlaybackException) {
+                if (playbackError.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    // Fell too far behind to continue: rejoin at the live edge.
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    return
+                }
                 val curRelayId = playback?.relaySessionId
                 if (relayStatus.ended) {
                     isOffline = true
@@ -168,7 +203,8 @@ fun PlayerScreen(
                         } else if (latest.adBreak) {
                             // Preroll or midroll ad break paused playlist updates: retry live shortly.
                             delay(2000)
-                            if (!isPaused && !isOffline && playback?.relaySessionId == curRelayId) {
+                            // In the background, ON_START resumes instead.
+                            if (!isPaused && !isOffline && isVisible() && playback?.relaySessionId == curRelayId) {
                                 exoPlayer.prepare()
                                 exoPlayer.playWhenReady = true
                             }
@@ -199,11 +235,7 @@ fun PlayerScreen(
                     exoPlayer.pause()
                 }
                 Lifecycle.Event.ON_START -> {
-                    if (!isPaused && !isOffline && error == null && playback != null) {
-                        exoPlayer.seekToDefaultPosition()
-                        exoPlayer.playWhenReady = true
-                        exoPlayer.play()
-                    }
+                    if (!isPaused && !isOffline && error == null) playLive()
                 }
                 else -> {}
             }
@@ -223,9 +255,7 @@ fun PlayerScreen(
         controlsInteractionTick++
         if (isPaused) {
             isPaused = false
-            exoPlayer.seekToDefaultPosition()
-            exoPlayer.playWhenReady = true
-            exoPlayer.play()
+            playLive()
         } else {
             isPaused = true
             exoPlayer.playWhenReady = false
@@ -265,13 +295,18 @@ fun PlayerScreen(
                 .onSuccess { resolved ->
                     playback = resolved
                     selectedQuality = resolved.selectedQuality
+                    // The old relay may have reported the end again while this one resolved.
+                    isOffline = false
+                    error = null
+                    relayStatus = RelayStatus()
                     val item = MediaItem.Builder()
                         .setUri(resolved.relayUrl)
                         .setMimeType(MimeTypes.APPLICATION_M3U8)
                         .build()
                     exoPlayer.setMediaItem(item)
                     exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
+                    // Opened while the app is in the background: ON_START plays it.
+                    exoPlayer.playWhenReady = isVisible()
                     exoPlayer.volume = if (isMuted) 0f else 1f
                     previousRelay?.let { VioletWireCore.stopRelay(it) }
                 }
@@ -369,6 +404,21 @@ fun PlayerScreen(
             if ((loading || buffering) && error == null && !isOffline) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = VwColors.Violet)
+                }
+            }
+
+            if (isPaused && !loading && error == null && !isOffline && !inPipMode) {
+                FilledIconButton(
+                    onClick = { togglePlayPause() },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xCC000000)),
+                    modifier = Modifier.align(Alignment.Center).size(60.dp),
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Resume",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp),
+                    )
                 }
             }
 
@@ -584,9 +634,8 @@ fun PlayerScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 controlsInteractionTick++
-                                exoPlayer.seekToDefaultPosition()
-                                exoPlayer.playWhenReady = true
-                                exoPlayer.play()
+                                isPaused = false
+                                playLive()
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,

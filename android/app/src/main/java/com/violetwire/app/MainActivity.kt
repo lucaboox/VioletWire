@@ -145,6 +145,8 @@ class MainActivity : ComponentActivity() {
                     return@withLock null
                 }
                 val refreshRes = VioletWireCore.refreshToken(rt)
+                // Signed out (or in again) meanwhile: this answer belongs to the old session.
+                if (session !== current) return@withLock session
                 // Keep saved session intact on transient network failures; only
                 // sign out when Twitch explicitly rejected the refresh token.
                 if (refreshRes.isFailure) {
@@ -154,6 +156,7 @@ class MainActivity : ComponentActivity() {
                 if (refreshed != null) {
                     val id = VioletWireCore.validateToken(refreshed.accessToken).getOrNull()
                         ?: current.identity
+                    if (session !== current) return@withLock session
                     val updated = SavedSession(refreshed, id)
                     store.saveSession(updated)
                     session = updated
