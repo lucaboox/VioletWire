@@ -1390,10 +1390,7 @@ impl Render for Player {
         let switching = self.gpu.as_ref().is_some_and(GpuPlayback::switching);
         // A pre-roll ad, or one in the middle of the stream: Twitch's ads are
         // filtered out, so the picture waits for the stream to come back.
-        let ad_wait = self
-            .gpu
-            .as_ref()
-            .is_some_and(|gpu| gpu.waiting_for_stream() && gpu.ad_break());
+        let ad_wait = self.gpu.as_ref().is_some_and(GpuPlayback::ad_break);
         let ad_now =
             self.gpu_frame.is_some() && self.gpu.as_ref().is_some_and(GpuPlayback::ad_break);
         if self.gpu.is_some() {

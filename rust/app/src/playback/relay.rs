@@ -61,6 +61,12 @@ const MAX_PLAYLIST_BYTES: u64 = 512 * 1024;
 const CACHE_FOR: Duration = Duration::from_millis(300);
 /// How long a pre-roll ad may keep a new session waiting.
 const PRIME_FOR: Duration = Duration::from_secs(150);
+/// A new session's playlist read gives up this soon and tries again: the
+/// picture is waiting for it, and playlists are a few kilobytes.
+const PRIME_READ_WITHIN: Duration = Duration::from_secs(4);
+/// An ad break is only believed while the playlist is still being read. If
+/// the player stopped asking for it, nothing would ever notice the ad ending.
+const AD_BREAK_FRESH_FOR: Duration = Duration::from_secs(15);
 const PROBE_BYTES: u64 = 64 * 1024;
 /// Older segments tried for a key-frame start, newest first.
 const PROBE_CANDIDATES: usize = 5;
@@ -72,7 +78,8 @@ pub struct Status {
     parts: AtomicBool,
     mp4: AtomicBool,
     ready: AtomicBool,
-    ad_break: AtomicBool,
+    /// When an ad was last seen at the live edge; `None` once content is back.
+    ad_break: Mutex<Option<Instant>>,
     ads_skipped: AtomicU32,
     failure: Mutex<Option<String>>,
     /// The failure is temporary (an ad, a break in the stream, a network
@@ -81,6 +88,15 @@ pub struct Status {
     /// Twitch's PROGRAM-DATE-TIME (ms) of the first listed segment: the
     /// broadcast moment at the player's time zero.
     start_date: Mutex<Option<f64>>,
+}
+
+impl Status {
+    fn set_ad_break(&self, ad: bool) {
+        *lock(&self.ad_break) = ad.then(Instant::now);
+    }
+    fn ad_break_at(&self, now: Instant) -> bool {
+        lock(&self.ad_break).is_some_and(|seen| now.duration_since(seen) < AD_BREAK_FRESH_FOR)
+    }
 }
 
 struct Segment {
@@ -228,7 +244,7 @@ impl Relayed {
     }
     /// Twitch is showing an ad in place of the stream right now.
     pub fn ad_break(&self) -> bool {
-        self.status.ad_break.load(Ordering::Acquire)
+        self.status.ad_break_at(Instant::now())
     }
     pub fn ads_skipped(&self) -> u32 {
         self.status.ads_skipped.load(Ordering::Acquire)
@@ -606,12 +622,13 @@ impl Relay {
         {
             return Ok(Some(body.clone()));
         }
-        let text = self.fetch(&session.upstream)?;
+        let text = if playlist.started {
+            self.fetch(&session.upstream)?
+        } else {
+            self.fetch_within(&session.upstream, PRIME_READ_WITHIN)?
+        };
         let parsed = parse(&text, &session.upstream);
-        session.status.ad_break.store(
-            parsed.segments.last().is_some_and(|s| s.ad),
-            Ordering::Release,
-        );
+        session.status.set_ad_break(parsed.segments.last().is_some_and(|s| s.ad));
         if playlist.started {
             playlist.merge(parsed, &session.status);
         } else {
@@ -692,7 +709,17 @@ impl Relay {
     }
 
     fn fetch(&self, url: &str) -> Result<String> {
-        let mut response = self.agent.get(url).call()?;
+        self.fetch_within(url, Duration::from_secs(8))
+    }
+
+    fn fetch_within(&self, url: &str, limit: Duration) -> Result<String> {
+        let mut response = self
+            .agent
+            .get(url)
+            .config()
+            .timeout_global(Some(limit))
+            .build()
+            .call()?;
         if !response.status().is_success() {
             bail!("Playlist request returned {}.", response.status().as_u16());
         }
@@ -1404,6 +1431,18 @@ mod tests {
         list.merge(parse(&playlist(0, &next), "https://up/x.m3u8"), &status);
         let body = list.render().unwrap();
         assert_eq!(body.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+    }
+
+    #[test]
+    fn an_ad_break_nobody_checks_any_more_expires() {
+        let status = Status::default();
+        let now = Instant::now();
+        assert!(!status.ad_break_at(now));
+        status.set_ad_break(true);
+        assert!(status.ad_break_at(now + Duration::from_secs(5)));
+        assert!(!status.ad_break_at(now + Duration::from_secs(20)));
+        status.set_ad_break(false);
+        assert!(!status.ad_break_at(now));
     }
 
     #[test]

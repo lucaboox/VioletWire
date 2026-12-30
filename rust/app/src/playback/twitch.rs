@@ -48,9 +48,27 @@ pub enum Lookup {
     Live(Vec<Variant>),
 }
 
+/// How long the first try of a lookup waits for Twitch to start answering.
+/// Twitch normally takes well under a second.
+const FIRST_ANSWER_WITHIN: Duration = Duration::from_secs(3);
+
+/// For the first try of a lookup. It reuses connections, and a reused one can
+/// be dead without anyone knowing (the network changed, the PC slept, a router
+/// dropped it): requests on it are never answered, so it gives up early.
+/// [`patient_agent`] then tries again.
 pub fn agent() -> ureq::Agent {
+    build_agent(Some(FIRST_ANSWER_WITHIN))
+}
+
+/// For the second try: new connections, and time for a slow network.
+pub fn patient_agent() -> ureq::Agent {
+    build_agent(None)
+}
+
+fn build_agent(answer_within: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
+        .timeout_recv_response(answer_within)
         .max_idle_age(Duration::from_secs(120))
         .http_status_as_error(false)
         .user_agent(USER_AGENT)
@@ -61,7 +79,7 @@ pub fn agent() -> ureq::Agent {
 /// Opens (and pools) the connections a lookup uses: TLS set-up is most of a
 /// first lookup's time. The answers themselves are ignored.
 pub fn warm(agent: &ureq::Agent) {
-    for url in ["https://gql.twitch.tv/gql", "https://usher.ttvnw.net/"] {
+    for url in [GQL_URL, "https://usher.ttvnw.net/"] {
         if let Ok(mut response) = agent.get(url).call() {
             let _ = response.body_mut().with_config().limit(64 * 1024).read_to_vec();
         }
@@ -101,9 +119,54 @@ impl std::fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
+const GQL_URL: &str = "https://gql.twitch.tv/gql";
+const PLAYLIST_URL: &str = "https://usher.ttvnw.net/api/v2/channel/hls";
+
+/// Twitch could not be reached or did not answer in time, as opposed to
+/// answering with something unexpected.
+#[derive(Debug)]
+struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not reach Twitch.")
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// [`resolve`], tried once more on new connections when Twitch did not
+/// answer. `agent` keeps its connections for the next lookup, so it is
+/// replaced too: whatever killed one connection usually killed them all.
+pub fn resolve_retrying(agent: &mut ureq::Agent, login: &str, auth: Option<&str>) -> Result<Lookup> {
+    retry_unreachable(agent, |agent| resolve(agent, login, auth))
+}
+
+fn retry_unreachable(
+    agent: &mut ureq::Agent,
+    lookup: impl Fn(&ureq::Agent) -> Result<Lookup>,
+) -> Result<Lookup> {
+    let answer = lookup(agent);
+    if !answer.as_ref().is_err_and(|error| error.is::<Unreachable>()) {
+        return answer;
+    }
+    *agent = self::agent();
+    lookup(&patient_agent())
+}
+
 /// `auth` is the linked website session, if any: with it Twitch serves Turbo
 /// users and subscribers their ad-free stream.
-pub fn resolve(agent: &ureq::Agent, login: &str, auth: Option<&str>) -> Result<Lookup> {
+fn resolve(agent: &ureq::Agent, login: &str, auth: Option<&str>) -> Result<Lookup> {
+    resolve_at(agent, login, auth, GQL_URL, PLAYLIST_URL)
+}
+
+fn resolve_at(
+    agent: &ureq::Agent,
+    login: &str,
+    auth: Option<&str>,
+    gql_url: &str,
+    playlist_url: &str,
+) -> Result<Lookup> {
     if !crate::format::is_login(login) {
         bail!("Invalid Twitch channel.");
     }
@@ -115,11 +178,11 @@ pub fn resolve(agent: &ureq::Agent, login: &str, auth: Option<&str>) -> Result<L
             "playerType": "embed", "platform": "site",
         },
     });
-    let mut request = agent.post("https://gql.twitch.tv/gql").header("Client-ID", WEB_CLIENT_ID);
+    let mut request = agent.post(gql_url).header("Client-ID", WEB_CLIENT_ID);
     if let Some(auth) = auth.filter(|auth| crate::twitch::playback_session::is_token(auth)) {
         request = request.header("Authorization", &format!("OAuth {auth}"));
     }
-    let mut response = request.send_json(&body).context("Could not reach Twitch.")?;
+    let mut response = request.send_json(&body).map_err(|_| Unreachable)?;
     if auth.is_some() && response.status().as_u16() == 401 {
         return Err(Unauthorized.into());
     }
@@ -160,7 +223,7 @@ pub fn resolve(agent: &ureq::Agent, login: &str, auth: Option<&str>) -> Result<L
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos() % 999_999);
     let mut response = agent
-        .get(format!("https://usher.ttvnw.net/api/v2/channel/hls/{login}.m3u8"))
+        .get(format!("{playlist_url}/{login}.m3u8"))
         .header("Referer", "https://player.twitch.tv")
         .header("Origin", "https://player.twitch.tv")
         .query("platform", "web")
@@ -173,7 +236,7 @@ pub fn resolve(agent: &ureq::Agent, login: &str, auth: Option<&str>) -> Result<L
         .query("sig", &token.signature)
         .query("token", &token.value)
         .call()
-        .context("Could not reach Twitch.")?;
+        .map_err(|_| Unreachable)?;
     match response.status().as_u16() {
         200..=299 => {}
         // usher answers 404 for a channel that is not live.
@@ -340,6 +403,90 @@ https://weaver.example/c.m3u8
         assert_eq!(choose(&variants, "best").unwrap().name, "1080p60");
         assert_eq!(choose(&variants, "480p").unwrap().name, "1080p60");
         assert_eq!(choose(&variants, "audio_only").unwrap().name, "audio_only");
+    }
+
+    /// Answers like Twitch, except that the first connection goes dead after
+    /// its first `answers` replies: it stays open and never answers again.
+    fn twitch_with_a_dying_connection(answers: usize) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().flatten().enumerate() {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut answered = 0;
+                    loop {
+                        let (mut first, mut length) = (String::new(), 0);
+                        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        loop {
+                            let mut header = String::new();
+                            if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let header = header.trim().to_ascii_lowercase();
+                            if header.is_empty() {
+                                break;
+                            }
+                            if let Some(value) = header.strip_prefix("content-length:") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        if reader.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        if index == 0 && answered >= answers {
+                            continue;
+                        }
+                        answered += 1;
+                        let reply = if first.starts_with("POST") {
+                            r#"{"data":{"streamPlaybackAccessToken":{"value":"{}","signature":"s"}}}"#
+                        } else {
+                            MASTER
+                        };
+                        let _ = write!(
+                            reader.get_mut(),
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                            reply.len()
+                        );
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn a_dead_reused_connection_is_replaced_within_seconds() {
+        let twitch = twitch_with_a_dying_connection(2);
+        let mut agent = agent();
+        let lookup = |agent: &ureq::Agent| resolve_at(agent, "xqc", None, &twitch, &twitch);
+        // Token and playlist, over the one pooled connection.
+        assert!(matches!(lookup(&agent), Ok(Lookup::Live(_))));
+        let started = std::time::Instant::now();
+        // That connection is dead now; a lookup without the retry fails.
+        assert!(matches!(retry_unreachable(&mut agent, lookup), Ok(Lookup::Live(_))));
+        let took = started.elapsed();
+        assert!(took >= FIRST_ANSWER_WITHIN, "the dead connection was not reused: {took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        // The next lookup does not meet a dead connection again.
+        let started = std::time::Instant::now();
+        assert!(matches!(retry_unreachable(&mut agent, lookup), Ok(Lookup::Live(_))));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn answers_other_than_silence_are_not_retried() {
+        let tries = std::cell::Cell::new(0);
+        let result = retry_unreachable(&mut agent(), |_| {
+            tries.set(tries.get() + 1);
+            Err(Unauthorized.into())
+        });
+        assert!(result.is_err_and(|error| error.is::<Unauthorized>()));
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]
