@@ -285,13 +285,18 @@ impl Player {
         player
     }
 
+    /// The stream is running and not paused.
+    pub fn playing(&self) -> bool {
+        !self.paused
+            && (self.gpu.is_some()
+                || self.pipeline.as_ref().is_some_and(|pipeline| pipeline.ended().is_none()))
+    }
+
     /// Holds the screen on exactly while playback runs and is not paused:
     /// the GPU path drops `gpu` when its stream ends or fails, the CPU path
     /// reports it through `ended`.
     fn update_awake(&mut self) {
-        let playing = !self.paused
-            && (self.gpu.is_some()
-                || self.pipeline.as_ref().is_some_and(|pipeline| pipeline.ended().is_none()));
+        let playing = self.playing();
         if playing != self.awake.is_some() {
             self.awake = playing.then(crate::power::KeepAwake::new);
         }

@@ -5,7 +5,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jlong, jstring};
 use serde::Serialize;
 
-use crate::{auth, chat, emotes, helix, http_agent, kick, relay, twitch_playback, twitch_public};
+use crate::{auth, channel_points, chat, emotes, helix, http_agent, kick, relay, twitch_playback, twitch_public};
 
 fn get_str(env: &mut JNIEnv, s: JString) -> String {
     env.get_string(&s).map(|v| v.into()).unwrap_or_default()
@@ -385,4 +385,62 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_loadChatAssets(
         )
     };
     json_ok(&mut env, &assets)
+}
+
+// ----- Twitch channel points -----------------------------------------------
+
+/// `ok` is null when Twitch no longer accepts the website session.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_refreshPoints(
+    mut env: JNIEnv,
+    _class: JClass,
+    website_token: JString,
+    channel: JString,
+    viewer: jlong,
+    report: jboolean,
+    claim: jboolean,
+    refused_claim: JString,
+) -> jstring {
+    let token = get_str(&mut env, website_token);
+    let login = get_str(&mut env, channel);
+    let refused = get_str(&mut env, refused_claim);
+    let round = channel_points::Round {
+        viewer: u64::try_from(viewer).ok().filter(|id| *id > 0),
+        report: report != 0,
+        claim: claim != 0,
+        refused_claim: (!refused.is_empty()).then_some(refused),
+    };
+    match channel_points::refresh(&http_agent(), &token, &login, round) {
+        Err(error) if error.is::<channel_points::Unauthorized>() => json_ok(&mut env, &serde_json::Value::Null),
+        result => respond(&mut env, result),
+    }
+}
+
+/// `ok` holds `status` (`redeemed`, `refused` or `unknown`) and `message`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_redeemReward(
+    mut env: JNIEnv,
+    _class: JClass,
+    website_token: JString,
+    channel: JString,
+    reward: JString,
+    text: JString,
+    transaction: JString,
+) -> jstring {
+    use channel_points::RedeemError;
+    let token = get_str(&mut env, website_token);
+    let login = get_str(&mut env, channel);
+    let reward = get_str(&mut env, reward);
+    let text = get_str(&mut env, text);
+    let transaction = get_str(&mut env, transaction);
+    let Ok(reward) = serde_json::from_str::<channel_points::Reward>(&reward) else {
+        return json_err(&mut env, "Invalid reward.");
+    };
+    let (status, message) =
+        match channel_points::redeem(&http_agent(), &token, &login, &reward, &text, &transaction) {
+            Ok(()) => ("redeemed", String::new()),
+            Err(RedeemError::Refused(error)) => ("refused", error.to_string()),
+            Err(RedeemError::Unknown) => ("unknown", String::new()),
+        };
+    json_ok(&mut env, &serde_json::json!({ "status": status, "message": message }))
 }

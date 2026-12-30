@@ -40,7 +40,9 @@ import com.violetwire.app.core.AppUpdate
 import com.violetwire.app.core.InstallOutcome
 import com.violetwire.app.core.KickAccount
 import com.violetwire.app.core.LocalKick
+import com.violetwire.app.core.LocalTwitchWebsite
 import com.violetwire.app.core.SavedSession
+import com.violetwire.app.core.TwitchWebsite
 import com.violetwire.app.core.UpdateState
 import com.violetwire.app.core.VioletWireCore
 import com.violetwire.app.ui.*
@@ -77,6 +79,7 @@ class MainActivity : ComponentActivity() {
             var session by remember { mutableStateOf(store.loadSession()) }
             var authReady by remember { mutableStateOf(session == null) }
             val kick = remember { KickAccount() }
+            val website = remember { TwitchWebsite(store) }
             LaunchedEffect(kick) { kick.verify() }
             var tab by remember { mutableIntStateOf(0) }
             var activeStream by remember { mutableStateOf<ActiveStream?>(null) }
@@ -219,7 +222,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    CompositionLocalProvider(LocalKick provides kick) {
+                    CompositionLocalProvider(LocalKick provides kick, LocalTwitchWebsite provides website) {
                     Box(modifier = rootModifier) {
                         val stream = activeStream
                         if (stream != null) {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
@@ -68,6 +69,9 @@ fun SettingsScreen(
     val kick = LocalKick.current
     var showKickLogin by remember { mutableStateOf(false) }
     if (showKickLogin) KickSignIn { showKickLogin = false }
+    val website = LocalTwitchWebsite.current
+    var showTwitchLink by remember { mutableStateOf(false) }
+    if (showTwitchLink) TwitchWebsiteSignIn { showTwitchLink = false }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var deviceCode by remember { mutableStateOf<DeviceCode?>(null) }
@@ -323,6 +327,47 @@ fun SettingsScreen(
                         kick.name != null -> "Sign out of Kick"
                         else -> "Sign in with Kick"
                     }, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            SettingsSection("Twitch channel points", Icons.Default.AutoAwesome, cardBg, borderCol) {
+                SettingSwitch(
+                    title = "Channel points",
+                    subtitle = "See your balance and redeem rewards from chat. While a stream plays, VioletWire tells Twitch you are watching so you earn points.",
+                    warning = "Twitch does not officially support this in other apps and could act against your account.",
+                    checked = prefs.channelPoints,
+                    onCheckedChange = { onPrefsChanged(prefs.copy(channelPoints = it)) },
+                )
+                if (prefs.channelPoints || website.session != null) {
+                    HorizontalDivider(color = borderCol)
+                    val linked = website.session
+                    Text(
+                        when {
+                            linked != null -> linked.login?.let { "Website session linked as $it." } ?: "Website session linked."
+                            website.expired -> "Twitch signed the website session out. Link it again."
+                            else -> "Channel points need a second sign-in, on twitch.tv itself. VioletWire never sees your password."
+                        },
+                        fontSize = 12.sp,
+                        color = VwColors.TextDim,
+                    )
+                    OutlinedButton(
+                        onClick = { if (linked != null) website.unlink() else showTwitchLink = true },
+                        border = BorderStroke(1.dp, borderCol),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (linked != null) "Unlink Twitch website" else "Link Twitch website", color = VwColors.TextSecondary)
+                    }
+                }
+                if (prefs.channelPoints) {
+                    HorizontalDivider(color = borderCol)
+                    SettingSwitch(
+                        title = "Claim bonus points automatically",
+                        subtitle = "Claims the bonus while a stream plays.",
+                        warning = "Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned.",
+                        checked = prefs.channelPointsAutoClaim,
+                        onCheckedChange = { onPrefsChanged(prefs.copy(channelPointsAutoClaim = it)) },
+                    )
                 }
             }
 
@@ -912,6 +957,7 @@ private fun SettingSwitch(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    warning: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -924,6 +970,7 @@ private fun SettingSwitch(
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
             Text(subtitle, fontSize = 12.sp, color = VwColors.TextDim)
+            warning?.let { Text(it, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = VwColors.Danger) }
         }
         Switch(
             checked = checked,

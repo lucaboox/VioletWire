@@ -62,6 +62,9 @@ data class AppPrefs(
     val chatOverlayWidthDp: Float = 300f,
     val chatOverlayHeightDp: Float = 360f,
     val favoriteEmotes: List<String> = emptyList(),
+    // Twitch channel points, off unless the viewer turns them on
+    val channelPoints: Boolean = false,
+    val channelPointsAutoClaim: Boolean = false,
 )
 
 class AppStore(context: Context) {
@@ -112,6 +115,18 @@ class AppStore(context: Context) {
         securePrefs.edit().remove("twitch_session").apply()
     }
 
+    fun loadWebsiteSession(): WebsiteSession? {
+        val raw = securePrefs.getString("twitch_website_session", null) ?: return null
+        return runCatching { VioletWireCore.json.decodeFromString<WebsiteSession>(raw) }.getOrNull()
+    }
+
+    fun saveWebsiteSession(session: WebsiteSession?) {
+        val edit = securePrefs.edit()
+        if (session == null) edit.remove("twitch_website_session")
+        else edit.putString("twitch_website_session", VioletWireCore.json.encodeToString(session))
+        edit.apply()
+    }
+
     fun loadPrefs(): AppPrefs = AppPrefs(
         oledMode = prefs.getBoolean("oled_mode", false),
         feedLayoutMode = FeedLayoutMode.fromKey(prefs.getString("feed_layout_mode", "compact")),
@@ -137,6 +152,8 @@ class AppStore(context: Context) {
             .orEmpty()
             .split("\n")
             .filter { it.isNotBlank() },
+        channelPoints = prefs.getBoolean("channel_points", false),
+        channelPointsAutoClaim = prefs.getBoolean("channel_points_auto_claim", false),
     )
 
     fun savePrefs(value: AppPrefs) {
@@ -162,6 +179,8 @@ class AppStore(context: Context) {
             .putFloat("chat_overlay_width_dp", value.chatOverlayWidthDp)
             .putFloat("chat_overlay_height_dp", value.chatOverlayHeightDp)
             .putString("favorite_emotes", value.favoriteEmotes.joinToString("\n"))
+            .putBoolean("channel_points", value.channelPoints)
+            .putBoolean("channel_points_auto_claim", value.channelPointsAutoClaim)
             .apply()
     }
 }

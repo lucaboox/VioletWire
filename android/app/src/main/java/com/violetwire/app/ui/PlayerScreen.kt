@@ -141,6 +141,9 @@ fun PlayerScreen(
         }
     }
 
+    val pointsController = rememberPoints(platform, channel, prefs) { exoPlayer.isPlaying }
+    if (!inPipMode) pointsController?.let { PointsDialog(it, prefs) }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -683,6 +686,7 @@ fun PlayerScreen(
             if (overlayChat && chatVisible && !inPipMode) {
                 ChatOverlayBox(
                     chatController = chatController,
+                    pointsController = pointsController,
                     session = session,
                     prefs = prefs,
                     controlsVisible = controlsVisible,
@@ -733,6 +737,7 @@ fun PlayerScreen(
                 if (chatVisible) {
                     ChatPanel(
                         controller = chatController,
+                        points = pointsController,
                         session = session,
                         prefs = prefs,
                         modifier = Modifier.width(sideChatWidthDp.dp).fillMaxHeight(),
@@ -783,6 +788,7 @@ fun PlayerScreen(
                 }
                 ChatPanel(
                     controller = chatController,
+                    points = pointsController,
                     session = session,
                     prefs = prefs,
                     modifier = Modifier.fillMaxWidth().weight(1f - portraitVideoWeight),
@@ -890,6 +896,7 @@ fun PlayerScreen(
 @Composable
 private fun ChatOverlayBox(
     chatController: ChatController,
+    pointsController: PointsController?,
     session: SavedSession?,
     prefs: AppPrefs,
     controlsVisible: Boolean,
@@ -1159,6 +1166,7 @@ private fun ChatOverlayBox(
 
                 ChatPanel(
                     controller = chatController,
+                    points = pointsController,
                     session = session,
                     prefs = prefs,
                     modifier = Modifier.weight(1f).fillMaxWidth(),

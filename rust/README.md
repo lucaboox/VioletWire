@@ -112,6 +112,14 @@ Windows-only code sits behind `#[cfg(windows)]`, with the Linux stand-ins in
   lookup's `Authorization` header, or over the Streamlink worker's stdin pipe,
   never in argv. If Twitch refuses it, lookups fall back to anonymous and
   Settings asks you to link it again.
+- Channel points (`../core/src/channel_points.rs`, shared with Android, and
+  `chat/view/points.rs`), off by
+  default in Settings > Account. With the linked website session, chat shows the
+  balance and redeems rewards after a confirmation, and each minute that really
+  played is reported to Twitch as its own player does. Automatic bonus claims
+  are a separate switch: they name Twitch's Android client, because Twitch's bot
+  check refuses them from the website's. Based on Garries420's
+  VioletWire-Android fork.
 - A loopback playlist relay (`playback/relay.rs`), modelled on Electron's. Each
   session keeps its own forward-only playlist: Twitch segments keep a stable local
   media sequence number (keyed by PROGRAM-DATE-TIME), so Media Engine never sees
