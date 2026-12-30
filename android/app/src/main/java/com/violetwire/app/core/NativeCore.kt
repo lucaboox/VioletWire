@@ -49,6 +49,9 @@ object NativeCore {
     external fun channelViewers(platform: String, channel: String): String
     external fun channelMeta(platform: String, channel: String): String
 
+    external fun channelVods(platform: String, channel: String): String
+    external fun resolveVod(platform: String, id: String): String
+
     external fun startChat(platform: String, channel: String): Long
     external fun pollChat(sessionId: Long): String
     external fun stopChat(sessionId: Long)
@@ -307,6 +310,13 @@ object VioletWireCore {
 
     suspend fun channelMeta(platform: String, channel: String): ChannelLiveMeta? = withContext(Dispatchers.IO) {
         unwrap<ChannelLiveMeta>(NativeCore.channelMeta(platform, channel)).getOrNull()
+    }
+
+    suspend fun channelVods(platform: String, channel: String): Result<List<VodItem>> =
+        withContext(Dispatchers.IO) { unwrap(NativeCore.channelVods(platform, channel)) }
+
+    suspend fun resolveVod(vod: VodItem): Result<List<VodQuality>> = withContext(Dispatchers.IO) {
+        unwrap(NativeCore.resolveVod(vod.platform, vod.id))
     }
 
     fun startChat(platform: String, channel: String): Long = NativeCore.startChat(platform, channel)
