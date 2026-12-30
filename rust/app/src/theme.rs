@@ -41,6 +41,10 @@ pub fn violet() -> Rgba {
 pub fn violet_hover() -> Rgba {
     rgb(0xa78bfa)
 }
+/// Text that warns of real harm, readable on every surface.
+pub fn danger() -> Rgba {
+    rgb(0xf87171)
+}
 pub fn live() -> Rgba {
     rgb(0xeb0400)
 }

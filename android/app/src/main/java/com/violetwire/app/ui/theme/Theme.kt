@@ -17,6 +17,7 @@ object VwColors {
     val Violet = Color(0xFF8B5CF6)
     val VioletHover = Color(0xFFA78BFA)
     val Primary = Color(0xFF7C3AED)
+    val Danger = Color(0xFFF87171)
     val LiveRed = Color(0xFFEB0400)
     val TwitchPurple = Color(0xFFA970FF)
     val KickGreen = Color(0xFF53FC18)

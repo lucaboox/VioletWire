@@ -236,6 +236,8 @@ data class Reward(
     val cost: Long,
     val prompt: String? = null,
     val image: String? = null,
+    /** Its tile's color, as 0xRRGGBB. */
+    val color: Int? = null,
     @SerialName("needs_text") val needsText: Boolean = false,
     @SerialName("subscribers_only") val subscribersOnly: Boolean = false,
     /** Why it cannot be redeemed now; null when it can. */
@@ -245,6 +247,7 @@ data class Reward(
 @Serializable
 data class Points(
     val name: String? = null,
+    val icon: String? = null,
     val enabled: Boolean = false,
     val balance: Long? = null,
     @SerialName("claim_id") val claimId: String? = null,

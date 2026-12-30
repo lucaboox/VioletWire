@@ -3,10 +3,12 @@ package com.violetwire.app.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -16,9 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -145,12 +149,13 @@ internal fun PointsButton(controller: PointsController, modifier: Modifier = Mod
         modifier = modifier.height(36.dp),
         contentPadding = PaddingValues(horizontal = 8.dp),
     ) {
-        Icon(
-            Icons.Default.AutoAwesome,
-            contentDescription = if (bonus) "Channel points, a bonus is ready" else "Channel points",
-            tint = color,
-            modifier = Modifier.size(16.dp),
-        )
+        val description = if (bonus) "Channel points, a bonus is ready" else "Channel points"
+        val icon = points?.icon
+        if (icon != null) {
+            AsyncImage(model = icon, contentDescription = description, modifier = Modifier.size(16.dp))
+        } else {
+            Icon(Icons.Default.AutoAwesome, contentDescription = description, tint = color, modifier = Modifier.size(16.dp))
+        }
         points?.balance?.let {
             Text(compactPoints(it), Modifier.padding(start = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
         }
@@ -244,7 +249,7 @@ internal fun PointsDialog(controller: PointsController, prefs: AppPrefs) {
                         fontSize = 13.sp,
                         color = VwColors.TextDim,
                     )
-                    chosen != null -> Confirmation(controller, chosen, ::redeem)
+                    chosen != null -> Confirmation(controller, chosen, points?.icon, ::redeem)
                     points == null -> if (controller.error == null) {
                         Text("Loading channel points…", fontSize = 13.sp, color = VwColors.TextDim)
                     }
@@ -253,9 +258,14 @@ internal fun PointsDialog(controller: PointsController, prefs: AppPrefs) {
                         fontSize = 13.sp,
                         color = VwColors.TextDim,
                     )
-                    else -> LazyColumn(Modifier.weight(1f, fill = false)) {
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(92.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         items(points.rewards, key = { it.id }) { reward ->
-                            RewardRow(reward) {
+                            RewardCell(reward, points.icon) {
                                 controller.note = null
                                 controller.message = ""
                                 controller.chosen = reward
@@ -268,32 +278,71 @@ internal fun PointsDialog(controller: PointsController, prefs: AppPrefs) {
     }
 }
 
+/** One reward in Twitch's grid: its tile, with the name underneath. */
 @Composable
-private fun RewardRow(reward: Reward, onClick: () -> Unit) {
-    Row(
+private fun RewardCell(reward: Reward, coin: String?, onClick: () -> Unit) {
+    val available = reward.reason == null
+    Column(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = reward.reason == null, onClick = onClick)
-            .alpha(if (reward.reason == null) 1f else 0.55f)
-            .padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = available, onClick = onClick)
+            .padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AsyncImage(model = reward.image, contentDescription = null, modifier = Modifier.size(26.dp))
-        Column(Modifier.weight(1f)) {
-            Text(reward.title, fontSize = 13.5.sp, color = VwColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            (reward.reason ?: "Subscribers only".takeIf { reward.subscribersOnly })?.let {
-                Text(it, fontSize = 11.5.sp, color = VwColors.TextDim)
-            }
+        RewardTile(reward, coin, Modifier.fillMaxWidth().alpha(if (available) 1f else 0.45f))
+        Text(
+            reward.title,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            color = if (available) VwColors.Text else VwColors.TextDim,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        (reward.reason ?: "Subscribers only".takeIf { reward.subscribersOnly })?.let {
+            Text(it, fontSize = 10.5.sp, lineHeight = 13.sp, color = VwColors.TextDim, textAlign = TextAlign.Center)
         }
-        Text(grouped(reward.cost), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = VwColors.TextSecondary)
     }
 }
 
 @Composable
-private fun Confirmation(controller: PointsController, reward: Reward, redeem: (Reward) -> Unit) {
-    Text(reward.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = VwColors.Text)
-    reward.prompt?.let { Text(it, fontSize = 13.sp, color = VwColors.TextSecondary, maxLines = 8, overflow = TextOverflow.Ellipsis) }
+private fun RewardTile(reward: Reward, coin: String?, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .height(96.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(reward.color?.let { Color(0xFF000000L or it.toLong()) } ?: VwColors.Primary)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        AsyncImage(model = reward.image, contentDescription = null, modifier = Modifier.size(52.dp))
+        // Dark enough to read on any color a streamer picks.
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0xB3000000))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            coin?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(12.dp)) }
+            Text(compactPoints(reward.cost), fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun Confirmation(controller: PointsController, reward: Reward, coin: String?, redeem: (Reward) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        RewardTile(reward, coin, Modifier.width(96.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(reward.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = VwColors.Text)
+            reward.prompt?.let { Text(it, fontSize = 13.sp, color = VwColors.TextSecondary, maxLines = 8, overflow = TextOverflow.Ellipsis) }
+        }
+    }
     if (reward.needsText) {
         OutlinedTextField(
             value = controller.message,

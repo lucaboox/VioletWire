@@ -10,6 +10,8 @@ use crate::twitch::{
 const TICK: Duration = Duration::from_secs(5);
 const REFRESH: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(180);
+/// Reward tiles in a row.
+const COLUMNS: usize = 3;
 
 pub(super) struct ChannelPoints {
     /// The player whose stream this chat belongs to.
@@ -247,7 +249,7 @@ impl Chat {
     }
 
     /// The balance beside the composer's other controls.
-    pub(super) fn points_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn points_button(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.points._watch.as_ref()?;
         let points = self.points.points.as_ref();
         if points.is_some_and(|points| !points.enabled) {
@@ -265,9 +267,13 @@ impl Chat {
         } else {
             ButtonStyle::Ghost
         };
+        let icon = points.and_then(|points| points.icon.clone());
+        let icon = icon.and_then(|url| self.image(&url, false, cx));
         let tip = if bonus { "Channel points: a bonus is ready" } else { "Channel points" };
         Some(
-            ui::button("channel-points", label, Some(Icon::Sparkles), style)
+            ui::button("channel-points", "", icon.is_none().then_some(Icon::Sparkles), style)
+                .children(icon.map(|image| img(ImageSource::Render(image)).size(px(14.)).flex_none()))
+                .child(label)
                 .h(px(26.))
                 .px(px(6.))
                 .gap(px(4.))
@@ -392,59 +398,10 @@ impl Chat {
             )
     }
 
+    /// Twitch's grid: a colored tile with the reward's picture and price, and
+    /// its name underneath.
     fn reward_list(&mut self, points: &Points, cx: &mut Context<Self>) -> AnyElement {
-        let now = crate::twitch::auth::now();
-        let balance = points.balance.unwrap_or(0);
-        let rows: Vec<AnyElement> = points
-            .rewards
-            .iter()
-            .enumerate()
-            .map(|(index, reward)| {
-                let picture = reward.image.clone().and_then(|url| self.image(&url, false, cx));
-                let unavailable = reward.unavailable(balance, now);
-                let detail = unavailable.or(reward.subscribers_only.then_some("Subscribers only"));
-                let chosen = reward.clone();
-                div()
-                    .id(("reward", index))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(6.))
-                    .when(unavailable.is_some(), |row| row.opacity(0.55))
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .flex_none()
-                            .when_some(picture, |slot, image| slot.child(img(ImageSource::Render(image)).size(px(24.)))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_size(px(12.)).text_color(theme::text()).child(one_line(&reward.title)))
-                            .when_some(detail, |column, detail| {
-                                column.child(div().text_size(px(10.5)).text_color(theme::text_dim()).child(detail))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text_secondary())
-                            .child(crate::format::grouped_count(reward.cost)),
-                    )
-                    .when(unavailable.is_none(), |row| {
-                        row.cursor_pointer()
-                            .hover(|style| style.bg(theme::surface_hover()))
-                            .on_click(cx.listener(move |this, _, window, cx| this.choose_reward(chosen.clone(), window, cx)))
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        if rows.is_empty() {
+        if points.rewards.is_empty() {
             return div()
                 .px(px(10.))
                 .py(px(8.))
@@ -453,11 +410,108 @@ impl Chat {
                 .child("This channel has no rewards to redeem here.")
                 .into_any_element();
         }
-        div().id("rewards").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+        let now = crate::twitch::auth::now();
+        let balance = points.balance.unwrap_or(0);
+        let coin = points.icon.as_deref().and_then(|url| self.image(url, false, cx));
+        let mut rows = Vec::new();
+        for (row, rewards) in points.rewards.chunks(COLUMNS).enumerate() {
+            let mut cells = Vec::new();
+            for (column, reward) in rewards.iter().enumerate() {
+                let unavailable = reward.unavailable(balance, now);
+                let detail = unavailable.or(reward.subscribers_only.then_some("Subscribers only"));
+                let chosen = reward.clone();
+                let tile = self.reward_tile(reward, coin.clone(), cx);
+                cells.push(
+                    div()
+                        .id(("reward", row * COLUMNS + column))
+                        .flex_1()
+                        .min_w_0()
+                        .p(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .rounded(px(10.))
+                        .child(tile.when(unavailable.is_some(), |tile| tile.opacity(0.45)))
+                        .child(
+                            div()
+                                .text_center()
+                                .text_size(px(11.5))
+                                .line_height(px(14.))
+                                .line_clamp(2)
+                                .text_color(if unavailable.is_some() { theme::text_dim() } else { theme::text() })
+                                .child(one_line(&reward.title)),
+                        )
+                        .when_some(detail, |cell, detail| {
+                            cell.child(
+                                div().text_center().text_size(px(10.)).text_color(theme::text_dim()).child(detail),
+                            )
+                        })
+                        .when(unavailable.is_none(), |cell| {
+                            cell.cursor_pointer().hover(|style| style.bg(theme::surface_hover())).on_click(cx.listener(
+                                move |this, _, window, cx| this.choose_reward(chosen.clone(), window, cx),
+                            ))
+                        })
+                        .into_any_element(),
+                );
+            }
+            // Keeps a short last row's tiles as wide as the others.
+            cells.resize_with(COLUMNS, || div().flex_1().min_w_0().p(px(4.)).into_any_element());
+            rows.push(div().flex_none().flex().gap(px(2.)).children(cells));
+        }
+        div()
+            .id("rewards")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn reward_tile(&mut self, reward: &Reward, coin: Option<Arc<RenderImage>>, cx: &mut Context<Self>) -> gpui::Div {
+        let picture = reward.image.as_deref().and_then(|url| self.image(url, false, cx));
+        div()
+            .h(px(88.))
+            .flex_none()
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .rounded(px(8.))
+            .bg(reward.color.map_or_else(theme::primary, gpui::rgb))
+            .child(
+                div()
+                    .size(px(48.))
+                    .flex_none()
+                    .when_some(picture, |slot, image| slot.child(img(ImageSource::Render(image)).size(px(48.)))),
+            )
+            .child(
+                // Dark enough to read on any color a streamer picks.
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(5.))
+                    .bg(gpui::rgba(0x000000b3))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::rgb(0xffffff))
+                    .children(coin.map(|image| img(ImageSource::Render(image)).size(px(12.)).flex_none()))
+                    .child(crate::format::compact_count(reward.cost)),
+            )
     }
 
     fn reward_confirmation(&mut self, reward: &Reward, balance: u64, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.points.redeeming.is_some();
+        let coin = self.points.points.as_ref().and_then(|points| points.icon.clone());
+        let coin = coin.and_then(|url| self.image(&url, false, cx));
+        let tile = self.reward_tile(reward, coin, cx).w(px(92.));
         let ready = !busy
             && reward.unavailable(balance, crate::twitch::auth::now()).is_none()
             && (!reward.needs_text || !self.points.message.read(cx).content.trim().is_empty());
@@ -471,10 +525,26 @@ impl Chat {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(theme::text()).child(one_line(&reward.title)))
-            .when_some(reward.prompt.as_deref(), |column, prompt| {
-                column.child(div().text_size(px(12.)).text_color(theme::text_secondary()).child(one_line(prompt)))
-            })
+            .child(
+                div().flex().gap(px(10.)).child(tile).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::text())
+                                .child(one_line(&reward.title)),
+                        )
+                        .when_some(reward.prompt.as_deref(), |column, prompt| {
+                            column.child(div().text_size(px(12.)).text_color(theme::text_secondary()).child(one_line(prompt)))
+                        }),
+                ),
+            )
             .when(reward.needs_text, |column| column.child(self.points.message.clone()))
             .child(
                 div()

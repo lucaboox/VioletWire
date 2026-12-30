@@ -271,6 +271,16 @@ fn card(
     description: impl Into<gpui::SharedString>,
     control: impl IntoElement,
 ) -> impl IntoElement {
+    warned_card(title, description, None, control)
+}
+
+/// A card with a warning in red under its description.
+fn warned_card(
+    title: &'static str,
+    description: impl Into<gpui::SharedString>,
+    warning: Option<&'static str>,
+    control: impl IntoElement,
+) -> impl IntoElement {
     div()
         .flex_none()
         .p_3()
@@ -299,7 +309,10 @@ fn card(
                         .text_size(px(11.))
                         .text_color(theme::text_dim())
                         .child(description.into()),
-                ),
+                )
+                .when_some(warning, |column, warning| {
+                    column.child(div().text_size(px(11.)).text_color(theme::danger()).child(warning))
+                }),
         )
         .child(control)
 }
@@ -801,9 +814,10 @@ impl Settings {
                 })),
             ))
             .when(preferences::get(cx).channel_points, |list| {
-                list.child(card(
+                list.child(warned_card(
                     "Claim bonus points automatically",
-                    "Claims the bonus while a stream plays. Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned.",
+                    "Claims the bonus while a stream plays.",
+                    Some("Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned."),
                     toggle("channel-points-claim", preferences::get(cx).channel_points_auto_claim).on_click(cx.listener(
                         |_, _, _, cx| {
                             preferences::update(cx, |s| s.channel_points_auto_claim = !s.channel_points_auto_claim)

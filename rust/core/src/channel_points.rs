@@ -35,11 +35,11 @@ pub const MAX_MESSAGE: usize = 500;
 const POINTS_QUERY: &str = "query ChannelPoints($login: String!) { user(login: $login) { \
     id stream { id } channel { \
     self { communityPoints { balance availableClaim { id } } } \
-    communityPointsSettings { isEnabled name customRewards { \
-    id title cost prompt pricingType isEnabled isPaused isInStock isSubOnly isUserInputRequired \
+    communityPointsSettings { isEnabled name image { url4x } defaultImage { url4x } customRewards { \
+    id title cost prompt pricingType isEnabled isPaused isInStock isSubOnly isUserInputRequired backgroundColor \
     cooldownExpiresAt redemptionsRedeemedCurrentStream \
     maxPerStreamSetting { isEnabled maxPerStream } \
-    image { url2x } defaultImage { url2x } } } } } }";
+    image { url4x } defaultImage { url4x } } } } } }";
 const CLAIM_MUTATION: &str = "mutation ClaimBonus($input: ClaimCommunityPointsInput!) { \
     claimCommunityPoints(input: $input) { claim { id } currentPoints error { code } } }";
 const REDEEM_MUTATION: &str = "mutation RedeemReward($input: RedeemCommunityPointsCustomRewardInput!) { \
@@ -64,6 +64,9 @@ pub struct Reward {
     pub cost: u64,
     pub prompt: Option<String>,
     pub image: Option<String>,
+    /// The color of its tile, as 0xRRGGBB.
+    #[serde(default)]
+    pub color: Option<u32>,
     pub needs_text: bool,
     pub subscribers_only: bool,
     /// Why it could not be redeemed when it was loaded, for a client that
@@ -107,6 +110,8 @@ pub struct Points {
     pub broadcast_id: Option<String>,
     /// What the channel calls its points.
     pub name: Option<String>,
+    /// The channel's own points icon, or Twitch's.
+    pub icon: Option<String>,
     pub enabled: bool,
     /// `None` when Twitch sent no balance for this viewer.
     pub balance: Option<u64>,
@@ -128,6 +133,7 @@ struct RawReward {
     is_in_stock: bool,
     is_sub_only: bool,
     is_user_input_required: bool,
+    background_color: Option<String>,
     cooldown_expires_at: Option<String>,
     redemptions_redeemed_current_stream: Option<u64>,
     max_per_stream_setting: Option<StreamLimit>,
@@ -144,7 +150,18 @@ struct StreamLimit {
 
 #[derive(Deserialize)]
 struct Picture {
-    url2x: Option<String>,
+    url4x: Option<String>,
+}
+
+/// The streamer's own picture, or the one Twitch uses without it.
+fn picture(own: Option<Picture>, default: Option<Picture>) -> Option<String> {
+    own.and_then(|image| image.url4x).or_else(|| default?.url4x)
+}
+
+/// `#9147FF` as a number.
+fn color(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+    digits.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u32::from_str_radix(digits, 16).ok())?
 }
 
 fn now() -> u64 {
@@ -200,7 +217,8 @@ fn reward(value: &Value) -> Option<Reward> {
         title: raw.title,
         cost: raw.cost,
         prompt: raw.prompt.filter(|prompt| !prompt.is_empty()),
-        image: raw.image.and_then(|image| image.url2x).or_else(|| raw.default_image.and_then(|image| image.url2x)),
+        image: picture(raw.image, raw.default_image),
+        color: raw.background_color.as_deref().and_then(color),
         needs_text: raw.is_user_input_required,
         subscribers_only: raw.is_sub_only,
         reason: None,
@@ -229,6 +247,10 @@ fn parse(data: &Value) -> Result<Points> {
         channel_id: channel_id.to_owned(),
         broadcast_id: user["stream"]["id"].as_str().filter(|id| is_id(id)).map(str::to_owned),
         name: settings["name"].as_str().map(|name| clean(name, 40)).filter(|name| !name.is_empty()),
+        icon: picture(
+            Option::deserialize(&settings["image"]).ok().flatten(),
+            Option::deserialize(&settings["defaultImage"]).ok().flatten(),
+        ),
         enabled: settings["isEnabled"].as_bool().unwrap_or(false),
         balance,
         claim_id: own["availableClaim"]["id"].as_str().filter(|id| is_id(id)).map(str::to_owned),
@@ -548,14 +570,16 @@ mod tests {
             "isUserInputRequired": false, "cooldownExpiresAt": null,
             "redemptionsRedeemedCurrentStream": null,
             "maxPerStreamSetting": { "isEnabled": false, "maxPerStream": 0 }, "image": null,
-            "defaultImage": { "url2x": "https://static-cdn.jtvnw.net/custom-reward-images/default-2.png" },
+            "backgroundColor": "#FA1ED2",
+            "defaultImage": { "url4x": "https://static-cdn.jtvnw.net/custom-reward-images/default-4.png" },
         })
     }
 
     fn channel(rewards: Vec<Value>) -> Value {
         json!({ "user": { "id": "26301881", "stream": { "id": "42" }, "channel": {
             "self": { "communityPoints": { "balance": 1500, "availableClaim": { "id": "abc" } } },
-            "communityPointsSettings": { "isEnabled": true, "name": "Suffer Points", "customRewards": rewards },
+            "communityPointsSettings": { "isEnabled": true, "name": "Suffer Points", "image": null,
+                "defaultImage": { "url4x": "https://static-cdn.jtvnw.net/channel-points-icons/orb-4.png" }, "customRewards": rewards },
         }}})
     }
 
@@ -578,6 +602,17 @@ mod tests {
         let ids: Vec<&str> = points.rewards.iter().map(|reward| reward.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
         assert!(points.rewards[0].image.is_some());
+        assert!(points.icon.is_some_and(|icon| icon.ends_with("orb-4.png")));
+    }
+
+    #[test]
+    fn a_tile_uses_the_streamers_picture_and_color() {
+        let mut raw = raw_reward("a", 1);
+        assert_eq!(reward(&raw).unwrap().color, Some(0xFA1ED2));
+        raw["image"] = json!({ "url4x": "https://static-cdn.jtvnw.net/own-4.png" });
+        raw["backgroundColor"] = json!("#+12345");
+        let own = reward(&raw).unwrap();
+        assert_eq!((own.image.as_deref(), own.color), (Some("https://static-cdn.jtvnw.net/own-4.png"), None));
     }
 
     #[test]
@@ -681,7 +716,8 @@ mod tests {
             .unwrap();
         assert!(reply_error(&reply).is_none(), "{reply}");
         let points = parse(&reply["data"]).unwrap();
-        assert!(points.enabled && !points.rewards.is_empty());
+        assert!(points.enabled && !points.rewards.is_empty() && points.icon.is_some());
+        assert!(points.rewards.iter().all(|reward| reward.image.is_some() && reward.color.is_some()));
         assert!(is_twitch_https(&report_url(&agent, "sodapoppin").unwrap()));
     }
 }

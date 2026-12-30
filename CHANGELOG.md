@@ -7,7 +7,8 @@ All notable changes to VioletWire are documented in this file.
 ### Additions
 
 - **Twitch channel points on desktop and Android**: turn them on in Settings to
-  see your balance beside chat and redeem rewards without leaving the app. They
+  see your balance beside chat and redeem rewards without leaving the app.
+  Rewards show as a grid of tiles with the channel's own pictures and colors. They
   need a sign-in on twitch.tv itself. Desktop uses the website session you link
   for ad-free playback, which only Windows can do so far. Android has its own
   link in Settings. While a stream plays, VioletWire tells Twitch you are

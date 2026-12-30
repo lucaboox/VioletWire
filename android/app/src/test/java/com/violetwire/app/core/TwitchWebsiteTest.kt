@@ -30,12 +30,13 @@ class TwitchWebsiteTest {
 
     @Test fun readsTheCoresPoints() {
         val raw = """{"points":{"channel_id":"1","broadcast_id":null,"name":null,"enabled":true,"balance":1500,"claim_id":"c",
-            "rewards":[{"id":"a","title":"Hydrate","cost":500,"prompt":null,"image":null,"needs_text":true,
+            "rewards":[{"id":"a","title":"Hydrate","cost":500,"prompt":null,"image":null,"color":16391890,"needs_text":true,
             "subscribers_only":false,"reason":"Paused"}]},"viewer":42,"refused_claim":null}"""
         val fresh = VioletWireCore.json.decodeFromString<RefreshedPoints>(raw)
         assertEquals(1500L, fresh.points.balance)
         assertEquals("c", fresh.points.claimId)
         assertEquals("Paused", fresh.points.rewards.single().reason)
         assertTrue(fresh.points.rewards.single().needsText)
+        assertEquals(0xFA1ED2, fresh.points.rewards.single().color)
     }
 }

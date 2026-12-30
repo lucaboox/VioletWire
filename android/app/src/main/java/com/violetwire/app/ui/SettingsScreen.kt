@@ -362,7 +362,8 @@ fun SettingsScreen(
                     HorizontalDivider(color = borderCol)
                     SettingSwitch(
                         title = "Claim bonus points automatically",
-                        subtitle = "Claims the bonus while a stream plays. Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned.",
+                        subtitle = "Claims the bonus while a stream plays.",
+                        warning = "Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned.",
                         checked = prefs.channelPointsAutoClaim,
                         onCheckedChange = { onPrefsChanged(prefs.copy(channelPointsAutoClaim = it)) },
                     )
@@ -955,6 +956,7 @@ private fun SettingSwitch(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    warning: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -967,6 +969,7 @@ private fun SettingSwitch(
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = VwColors.Text)
             Text(subtitle, fontSize = 12.sp, color = VwColors.TextDim)
+            warning?.let { Text(it, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = VwColors.Danger) }
         }
         Switch(
             checked = checked,
