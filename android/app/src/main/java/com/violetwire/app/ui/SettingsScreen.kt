@@ -333,7 +333,8 @@ fun SettingsScreen(
             SettingsSection("Twitch channel points", Icons.Default.AutoAwesome, cardBg, borderCol) {
                 SettingSwitch(
                     title = "Channel points",
-                    subtitle = "See your balance and redeem rewards from chat. While a stream plays, VioletWire tells Twitch you are watching so you earn points. Twitch does not officially support this in other apps and could act against your account.",
+                    subtitle = "See your balance and redeem rewards from chat. While a stream plays, VioletWire tells Twitch you are watching so you earn points.",
+                    warning = "Twitch does not officially support this in other apps and could act against your account.",
                     checked = prefs.channelPoints,
                     onCheckedChange = { onPrefsChanged(prefs.copy(channelPoints = it)) },
                 )

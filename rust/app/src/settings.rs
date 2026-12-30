@@ -806,9 +806,10 @@ impl Settings {
                     cx.emit(if linked { Event::UnlinkPlayback } else { Event::LinkPlayback })
                 })),
             ))
-            .child(card(
+            .child(warned_card(
                 "Twitch channel points",
-                "See your balance and redeem rewards from chat, using the website session above. While a stream plays, VioletWire tells Twitch you are watching so you earn points. Twitch does not officially support this in other apps and could act against your account.",
+                "See your balance and redeem rewards from chat, using the website session above. While a stream plays, VioletWire tells Twitch you are watching so you earn points.",
+                Some("Twitch does not officially support this in other apps and could act against your account."),
                 toggle("channel-points", preferences::get(cx).channel_points).on_click(cx.listener(|_, _, _, cx| {
                     preferences::update(cx, |s| s.channel_points = !s.channel_points)
                 })),
