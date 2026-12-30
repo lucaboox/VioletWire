@@ -186,7 +186,11 @@ impl TextInput {
         }
     }
     pub fn composer(cx: &mut Context<Self>) -> Self {
-        let mut input = Self::new("Send a message", cx);
+        Self::message("Send a message", cx)
+    }
+    /// A plain box for writing something to send, without the search icon.
+    pub fn message(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(placeholder, cx);
         input.composer = true;
         input
     }

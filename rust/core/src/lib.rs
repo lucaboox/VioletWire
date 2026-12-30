@@ -5,6 +5,7 @@
 //! relay, live Twitch IRC / Kick Pusher chat, and 7TV/BTTV/FFZ emote loading.
 
 pub mod auth;
+pub mod channel_points;
 pub mod chat;
 pub mod emotes;
 pub mod helix;

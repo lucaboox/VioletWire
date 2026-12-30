@@ -667,6 +667,7 @@ impl Root {
             None
         };
         let chat = cx.new(|cx| crate::chat::Chat::new(login, session, cx));
+        chat.update(cx, |chat, _| chat.set_player(view.downgrade()));
         let chat_controls = cx.subscribe(
             &chat,
             |this, _, action: &crate::player::PlayerAction, cx| this.player_action(action, cx),

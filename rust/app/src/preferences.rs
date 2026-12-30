@@ -87,6 +87,12 @@ pub struct Preferences {
     /// Where the chat overlay was dragged to on the video, if anywhere
     /// (Electron's `chatOverlayPlaced` and its geometry).
     pub chat_overlay: Option<OverlayPlacement>,
+    /// Show and spend Twitch channel points, and report played minutes so
+    /// Twitch awards them. Off by default: it uses the linked website session.
+    pub channel_points: bool,
+    /// Claim bonus points by itself. Off by default: it gets past Twitch's bot
+    /// check (see `twitch::channel_points`), which could cost an account.
+    pub channel_points_auto_claim: bool,
 }
 
 /// The chat overlay's place on the video, in logical pixels from its top-left.
@@ -164,6 +170,8 @@ impl Default for Preferences {
             mention_tab_behavior: "complete".into(),
             last_seen_changelog_version: String::new(),
             chat_overlay: None,
+            channel_points: false,
+            channel_points_auto_claim: false,
         }
     }
 }

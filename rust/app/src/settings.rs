@@ -90,6 +90,7 @@ const INDEX: &[(Section, &str, &str, &str)] = &[
     (Section::Account, "Twitch API account", "Sign in, refresh OAuth permissions, or sign out.", "login oauth authorization scopes"),
     (Section::Account, "Kick account", "Connect or remove the Kick account used for follows and chat.", "login sign in following"),
     (Section::Account, "Twitch website session", "Link playback access for Source and higher stream qualities.", "1440p source quality authentication ads"),
+    (Section::Account, "Twitch channel points", "See your balance and redeem rewards from chat.", "bonus claim redeem reward watch"),
     (Section::Playback, "Low latency", "Play closer to live, or steadier when a stream hiccups.", "buffer hls prefetch reliable fast latency balanced"),
     (Section::Playback, "Controls auto-hide delay", "Change how quickly player controls disappear.", "cursor timeout seconds"),
     (Section::Playback, "Volume normalizer", "Even out loud and quiet moments.", "audio compression compressor loudness"),
@@ -725,7 +726,7 @@ impl Settings {
         use crate::twitch::playback_session::Status;
         let (description, label, linked) = match crate::twitch::playback_session::status() {
             Status::Unlinked => (
-                "Sign in on twitch.tv so Twitch sends your Turbo or subscriber streams without ads. Used only to find streams.".to_owned(),
+                "Sign in on twitch.tv so Twitch sends your Turbo or subscriber streams without ads. Used to find streams, and for channel points if you turn them on.".to_owned(),
                 "Link",
                 false,
             ),
@@ -792,6 +793,24 @@ impl Settings {
                     cx.emit(if linked { Event::UnlinkPlayback } else { Event::LinkPlayback })
                 })),
             ))
+            .child(card(
+                "Twitch channel points",
+                "See your balance and redeem rewards from chat, using the website session above. While a stream plays, VioletWire tells Twitch you are watching so you earn points. Twitch does not officially support this in other apps and could act against your account.",
+                toggle("channel-points", preferences::get(cx).channel_points).on_click(cx.listener(|_, _, _, cx| {
+                    preferences::update(cx, |s| s.channel_points = !s.channel_points)
+                })),
+            ))
+            .when(preferences::get(cx).channel_points, |list| {
+                list.child(card(
+                    "Claim bonus points automatically",
+                    "Claims the bonus while a stream plays. Twitch checks these claims for bots, and VioletWire gets past that by saying it is Twitch's Android app. This breaks Twitch's rules and could get your account banned.",
+                    toggle("channel-points-claim", preferences::get(cx).channel_points_auto_claim).on_click(cx.listener(
+                        |_, _, _, cx| {
+                            preferences::update(cx, |s| s.channel_points_auto_claim = !s.channel_points_auto_claim)
+                        },
+                    )),
+                ))
+            })
     }
 }
 

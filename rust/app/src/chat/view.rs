@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod points;
+
 const MAX_MESSAGES: usize = 500;
 const MAX_IMAGES: usize = 400;
 const MAX_IMAGE_BYTES: usize = 96 * 1024 * 1024;
@@ -244,6 +246,8 @@ pub struct Chat {
     /// Whether the viewer follows this channel, when known; followers-only
     /// only stops them sending while they don't.
     following: Option<bool>,
+    /// The viewer's channel points here, while turned on in Settings.
+    points: points::ChannelPoints,
     _subscriptions: Vec<Subscription>,
 }
 impl gpui::EventEmitter<PlayerAction> for Chat {}
@@ -811,6 +815,7 @@ impl Chat {
             || self.preferences.chat_show_gifs != settings.chat_show_gifs
             || self.preferences.chat_on_left != settings.chat_on_left;
         self.preferences = settings;
+        self.sync_points(cx);
         if newly_blocked {
             self.drop_blocked();
         }
@@ -880,6 +885,12 @@ impl Chat {
                 .is_focused(window)
             || self
                 .user_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .points
+                .message
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -965,6 +976,7 @@ impl Chat {
             history_loaded: 0,
             modes: model::Modes::default(),
             following: None,
+            points: points::ChannelPoints::new(cx),
             _subscriptions: vec![submitted, composer_keys, picker_changed, input_changed, search_changed, release],
         };
         let view = cx.entity().downgrade();
@@ -2702,6 +2714,7 @@ impl Chat {
     }
     fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = !self.picker;
+        self.points.open = false;
         let input = if self.picker {
             self.picker_input.clone()
         } else {
@@ -3459,6 +3472,8 @@ impl Render for Chat {
         self.sync_composer_emotes(cx);
         let picker = self.picker.then(|| self.picker(cx));
         let settings_popover = self.settings_open.then(|| self.settings_popover(cx));
+        let points_panel = self.points_panel(cx);
+        let points_button = self.points_button(cx);
         let card = self.user_card(cx);
         let pinned = self.pinned_banner(cx);
         let suggestions = self.suggestion_panel(cx);
@@ -3477,6 +3492,7 @@ impl Render for Chat {
         let show_composer = !self.overlay
             || self.hovered
             || self.picker
+            || self.points.open
             || self.replying.is_some()
             || self.is_editing(window, cx);
         let can_send = (if self.kick {
@@ -3548,6 +3564,11 @@ impl Render for Chat {
                     this.suggest_dismissed = Some(this.input.read(cx).content.to_string());
                     this.emote_cycle = None;
                     cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape" && this.points.open {
+                    this.close_points(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -3794,10 +3815,12 @@ impl Render for Chat {
                                         if this.settings_open {
                                             this.picker = false;
                                             this.menu = None;
+                                            this.points.open = false;
                                         }
                                         cx.notify();
                                     })),
                                 )
+                                .children(points_button)
                                 .child(
                                     div()
                                         .min_w_0()
@@ -3851,6 +3874,7 @@ impl Render for Chat {
             })
             .when_some(picker, |v, picker| v.child(picker))
             .when_some(settings_popover, |v, pop| v.child(pop))
+            .when_some(points_panel, |v, panel| v.child(panel))
             .when_some(menu, |v, menu| v.child(menu))
     }
 }

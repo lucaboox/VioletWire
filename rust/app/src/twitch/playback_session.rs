@@ -1,5 +1,5 @@
-//! The Twitch website session used for stream lookups only, as in Electron's
-//! "playback session". With it, Twitch serves Turbo users and a channel's
+//! The Twitch website session, as in Electron's "playback session". It is used
+//! for stream lookups, and for `channel_points` when the viewer turns those on. With it, Twitch serves Turbo users and a channel's
 //! subscribers their ad-free stream. The app's own OAuth token cannot do this:
 //! Twitch's playback endpoint accepts only its website sign-in.
 //!

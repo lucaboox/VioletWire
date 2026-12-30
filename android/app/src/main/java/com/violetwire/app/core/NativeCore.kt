@@ -60,6 +60,22 @@ object NativeCore {
         userId: String,
         thirdParty: Boolean,
     ): String
+
+    external fun refreshPoints(
+        websiteToken: String,
+        channel: String,
+        viewer: Long,
+        report: Boolean,
+        claim: Boolean,
+        refusedClaim: String,
+    ): String
+    external fun redeemReward(
+        websiteToken: String,
+        channel: String,
+        reward: String,
+        text: String,
+        transaction: String,
+    ): String
 }
 
 @Serializable
@@ -213,6 +229,38 @@ data class ChatAssets(
     val categories: List<EmoteCategory> = emptyList(),
 )
 
+@Serializable
+data class Reward(
+    val id: String,
+    val title: String,
+    val cost: Long,
+    val prompt: String? = null,
+    val image: String? = null,
+    @SerialName("needs_text") val needsText: Boolean = false,
+    @SerialName("subscribers_only") val subscribersOnly: Boolean = false,
+    /** Why it cannot be redeemed now; null when it can. */
+    val reason: String? = null,
+)
+
+@Serializable
+data class Points(
+    val name: String? = null,
+    val enabled: Boolean = false,
+    val balance: Long? = null,
+    @SerialName("claim_id") val claimId: String? = null,
+    val rewards: List<Reward> = emptyList(),
+)
+
+@Serializable
+data class RefreshedPoints(
+    val points: Points,
+    val viewer: Long,
+    @SerialName("refused_claim") val refusedClaim: String? = null,
+)
+
+@Serializable
+data class RedeemResult(val status: String, val message: String = "")
+
 object VioletWireCore {
     val json = Json { ignoreUnknownKeys = true }
 
@@ -327,5 +375,28 @@ object VioletWireCore {
     ): ChatAssets = withContext(Dispatchers.IO) {
         unwrap<ChatAssets>(NativeCore.loadChatAssets(platform, roomId, channel, accessToken, userId, thirdParty))
             .getOrDefault(ChatAssets())
+    }
+
+    /** Success with null means Twitch no longer accepts the website session. */
+    suspend fun refreshPoints(
+        websiteToken: String,
+        channel: String,
+        viewer: Long,
+        report: Boolean,
+        claim: Boolean,
+        refusedClaim: String,
+    ): Result<RefreshedPoints?> = withContext(Dispatchers.IO) {
+        unwrap(NativeCore.refreshPoints(websiteToken, channel, viewer, report, claim, refusedClaim))
+    }
+
+    suspend fun redeemReward(
+        websiteToken: String,
+        channel: String,
+        reward: Reward,
+        text: String,
+        transaction: String,
+    ): Result<RedeemResult> = withContext(Dispatchers.IO) {
+        val chosen = Json { encodeDefaults = true }.encodeToString(Reward.serializer(), reward)
+        unwrap(NativeCore.redeemReward(websiteToken, channel, chosen, text, transaction))
     }
 }

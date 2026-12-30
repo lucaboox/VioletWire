@@ -203,8 +203,8 @@ internal class KickAccount {
         checking = true
         forget()
         try {
-            // The Kick sign-in is VioletWire's only Android WebView. Twitch
-            // uses device authorization and a separate encrypted store.
+            // Kick's is the only sign-in VioletWire keeps in the WebView. Both
+            // Twitch sign-ins live in the encrypted store.
             val manager = CookieManager.getInstance()
             suspendCancellableCoroutine { continuation ->
                 manager.removeAllCookies { continuation.resume(Unit) }

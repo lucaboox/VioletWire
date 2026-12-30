@@ -308,8 +308,9 @@ fun rememberChatController(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatPanel(
+internal fun ChatPanel(
     controller: ChatController,
+    points: PointsController?,
     session: SavedSession?,
     prefs: AppPrefs,
     modifier: Modifier = Modifier,
@@ -545,6 +546,8 @@ fun ChatPanel(
                     fontWeight = FontWeight.Bold,
                     color = VwColors.Text,
                 )
+                Spacer(Modifier.weight(1f))
+                points?.let { PointsButton(it) }
                 Text(
                     text = connectionState,
                     fontSize = 11.sp,
@@ -1025,6 +1028,7 @@ fun ChatPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (overlayMode) points?.let { PointsButton(it) }
                 IconButton(
                     onClick = {
                         emotePickerOpen = !emotePickerOpen
