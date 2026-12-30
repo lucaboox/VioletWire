@@ -1,6 +1,6 @@
 //! Third-party emote (7TV, BetterTTV, FrankerFaceZ), Twitch emote, and badge loader.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +63,31 @@ fn fetch_helix_json(agent: &ureq::Agent, token: &str, url: &str) -> Option<Value
         .ok()
 }
 
+/// Every page of a Helix list; someone with many subscriptions has several
+/// pages of emotes. `url` already has a query.
+fn fetch_helix_pages(agent: &ureq::Agent, token: &str, url: &str) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..20 {
+        let page = if cursor.is_empty() { url.to_owned() } else { format!("{url}&after={cursor}") };
+        let Some(mut value) = fetch_helix_json(agent, token, &page) else { break };
+        if let Some(data) = value["data"].as_array_mut() {
+            items.append(data);
+        }
+        match next_cursor(&value) {
+            Some(next) if next != cursor => cursor = next,
+            _ => break,
+        }
+    }
+    items
+}
+
+/// The next page's cursor, escaped for a query.
+fn next_cursor(value: &Value) -> Option<String> {
+    let next = value["pagination"]["cursor"].as_str()?;
+    (!next.is_empty() && next.len() <= 2048).then(|| crate::twitch_playback::percent_encode(next))
+}
+
 fn push_category(
     assets: &mut ChatAssets,
     provider: &str,
@@ -80,7 +105,15 @@ fn push_category(
             .then_with(|| a.code.cmp(&b.code))
     });
     list.dedup_by(|a, b| a.code == b.code);
-    for e in &list {
+    // Later providers replace earlier ones, but within a provider the first
+    // list wins: the channel's own emote over a global one of the same name.
+    let taken: HashSet<&str> = assets
+        .categories
+        .iter()
+        .filter(|category| category.provider == provider)
+        .flat_map(|category| category.emotes.iter().map(|e| e.code.as_str()))
+        .collect();
+    for e in list.iter().filter(|e| !taken.contains(e.code.as_str())) {
         assets.emotes.insert(e.code.clone(), e.url.clone());
     }
     assets.categories.push(EmoteCategory {
@@ -166,11 +199,10 @@ pub fn load_twitch_assets(
             if let Some(room) = room_id.filter(|r| !r.is_empty()) {
                 url.push_str(&format!("&broadcaster_id={room}"));
             }
-            if let Some(val) = fetch_helix_json(agent, token, &url)
-                && let Some(arr) = val["data"].as_array()
-            {
+            let items = fetch_helix_pages(agent, token, &url);
+            if !items.is_empty() {
                 let mut by_owner: HashMap<String, Vec<EmoteEntry>> = HashMap::new();
-                for item in arr {
+                for item in &items {
                     let Some(code) = item["name"].as_str() else { continue };
                     let Some(id) = item["id"].as_str() else { continue };
                     let owner = item["owner_id"].as_str().unwrap_or("").to_owned();
@@ -484,5 +516,25 @@ mod tests {
             emotes[1].url,
             "https://cdn.frankerfacez.com/emote/456/2"
         );
+    }
+
+    #[test]
+    fn channel_emotes_win_over_globals_but_not_over_later_providers() {
+        let entry = |url: &str| vec![EmoteEntry { code: "Wave".into(), url: url.into() }];
+        let mut assets = ChatAssets::default();
+        push_category(&mut assets, "BTTV", "Streamer", None, entry("bttv-channel"));
+        push_category(&mut assets, "BTTV", "Global", None, entry("bttv-global"));
+        assert_eq!(assets.emotes["Wave"], "bttv-channel");
+        push_category(&mut assets, "7TV", "Streamer", None, entry("7tv-channel"));
+        push_category(&mut assets, "7TV", "Global", None, entry("7tv-global"));
+        assert_eq!(assets.emotes["Wave"], "7tv-channel");
+    }
+
+    #[test]
+    fn page_cursors_are_escaped() {
+        let page = |cursor: &str| serde_json::json!({"pagination": {"cursor": cursor}});
+        assert_eq!(next_cursor(&page("ab+/=")).as_deref(), Some("ab%2B%2F%3D"));
+        assert_eq!(next_cursor(&page("")), None);
+        assert_eq!(next_cursor(&serde_json::json!({})), None);
     }
 }

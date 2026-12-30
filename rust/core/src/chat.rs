@@ -14,6 +14,10 @@ use serde_json::Value;
 use tungstenite::Message as WsFrame;
 
 const MAX_QUEUED_EVENTS: usize = 600;
+/// A quiet channel sends nothing for minutes, so ask the server whether the
+/// connection is alive before giving up on it.
+const IRC_PING_AFTER: Duration = Duration::from_secs(60);
+const IRC_DEAD_AFTER: Duration = Duration::from_secs(100);
 const KICK_PUSHER_FALLBACK: (&str, &str) = ("34bf7a0ff419a2a775b9", "us2");
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,7 +237,7 @@ fn run_twitch_loop(channel: String, stop: Arc<AtomicBool>, events: Arc<Mutex<Vec
                 },
             },
         );
-        if let Err(err) = run_twitch_once(&channel, &stop, &events)
+        if let Err(err) = run_twitch_once(&channel, &stop, &events, &mut attempt)
             && !stop.load(Ordering::Acquire)
         {
             push_event(
@@ -254,10 +258,12 @@ fn run_twitch_loop(channel: String, stop: Arc<AtomicBool>, events: Arc<Mutex<Vec
     }
 }
 
+/// `attempt` returns to zero once joined, so a later drop reconnects quickly.
 fn run_twitch_once(
     channel: &str,
     stop: &AtomicBool,
     events: &Mutex<VecDeque<ChatEvent>>,
+    attempt: &mut u32,
 ) -> anyhow::Result<()> {
     if !crate::is_login(channel) {
         anyhow::bail!("Invalid Twitch channel.");
@@ -305,16 +311,23 @@ fn run_twitch_once(
     let mut pending = Vec::<u8>::new();
     let mut buf = [0u8; 8192];
     let mut last = Instant::now();
+    let mut pinged = false;
     while !stop.load(Ordering::Acquire) {
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 last = Instant::now();
+                pinged = false;
                 pending.extend_from_slice(&buf[..n]);
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                if last.elapsed() > Duration::from_secs(180) {
+                if last.elapsed() > IRC_DEAD_AFTER {
                     break;
+                }
+                if last.elapsed() > IRC_PING_AFTER && !pinged {
+                    stream.write_all(b"PING :violetwire\r\n")?;
+                    stream.flush()?;
+                    pinged = true;
                 }
                 continue;
             }
@@ -334,6 +347,9 @@ fn run_twitch_once(
             }
             if let Some(ev) = parse_twitch_line(&line) {
                 let reconnect = matches!(&ev, ChatEvent::State { state } if state == "Reconnecting");
+                if matches!(&ev, ChatEvent::State { state } if state == "Connected") {
+                    *attempt = 0;
+                }
                 push_event(events, ev);
                 if reconnect {
                     return Ok(());
@@ -344,17 +360,30 @@ fn run_twitch_once(
     Ok(())
 }
 
+/// Reads escapes left to right, so an escaped backslash before an `s` stays one.
+fn unescape_tag(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => text.push(' '),
+            Some(':') => text.push(';'),
+            Some('r' | 'n') | None => {}
+            Some(other) => text.push(other),
+        }
+    }
+    text
+}
+
 fn parse_irc_tags(raw: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in raw.split(';') {
         if let Some((k, v)) = pair.split_once('=') {
-            let unescaped = v
-                .replace("\\s", " ")
-                .replace("\\:", ";")
-                .replace("\\\\", "\\")
-                .replace("\\r", "")
-                .replace("\\n", "");
-            map.insert(k.to_owned(), unescaped);
+            map.insert(k.to_owned(), unescape_tag(v));
         }
     }
     map
@@ -572,10 +601,7 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
             );
         }
         if chatroom_id > 0 {
-            let connected = run_kick_ws(&agent, channel_id, chatroom_id, &stop, &events).unwrap_or(false);
-            if connected {
-                attempt = 0;
-            }
+            let _ = run_kick_ws(&agent, channel_id, chatroom_id, &stop, &events, &mut attempt);
         }
         if stop.load(Ordering::Acquire) {
             break;
@@ -588,13 +614,15 @@ fn run_kick_loop(slug: String, stop: Arc<AtomicBool>, events: Arc<Mutex<VecDeque
     }
 }
 
+/// `attempt` returns to zero once subscribed, however the connection ends.
 fn run_kick_ws(
     agent: &ureq::Agent,
     channel_id: u64,
     chatroom_id: u64,
     stop: &AtomicBool,
     events: &Mutex<VecDeque<ChatEvent>>,
-) -> anyhow::Result<bool> {
+    attempt: &mut u32,
+) -> anyhow::Result<()> {
     let (key, cluster) = (channel_id > 0)
         .then(|| fetch_kick_pusher_credentials(agent, channel_id))
         .flatten()
@@ -615,7 +643,6 @@ fn run_kick_ws(
     }
 
     let mut subscribed = false;
-    let mut connected = false;
     let mut last = Instant::now();
     let mut pinged = false;
     while !stop.load(Ordering::Acquire) {
@@ -645,7 +672,7 @@ fn run_kick_ws(
                         let _ = socket.send(WsFrame::text(r#"{"event":"pusher:pong","data":{}}"#));
                     }
                     "pusher_internal:subscription_succeeded" => {
-                        connected = true;
+                        *attempt = 0;
                         push_event(
                             events,
                             ChatEvent::State {
@@ -664,6 +691,17 @@ fn run_kick_ws(
                                 events,
                                 ChatEvent::Delete {
                                     message_id: id.to_owned(),
+                                },
+                            );
+                        }
+                    }
+                    // Bans and timeouts hide that viewer's messages.
+                    "App\\Events\\UserBannedEvent" => {
+                        if let Some(login) = data["user"]["slug"].as_str().filter(|s| !s.is_empty()) {
+                            push_event(
+                                events,
+                                ChatEvent::ClearUser {
+                                    login: login.to_ascii_lowercase(),
                                 },
                             );
                         }
@@ -689,7 +727,7 @@ fn run_kick_ws(
         }
     }
     let _ = socket.close(None);
-    Ok(connected)
+    Ok(())
 }
 
 fn parse_kick_message(data: &Value) -> Option<ChatMessage> {
@@ -723,7 +761,7 @@ fn parse_kick_message(data: &Value) -> Option<ChatMessage> {
             .map(str::to_owned),
         reply_to_text: data["metadata"]["original_message"]["content"]
             .as_str()
-            .map(str::to_owned),
+            .map(|content| parse_kick_emotes(content).0),
         action: false,
         timestamp_ms: crate::auth::now() * 1000,
     })
@@ -761,4 +799,33 @@ fn parse_kick_emotes(content: &str) -> (String, Vec<EmoteSpan>) {
     }
     text.push_str(rest);
     (text, emotes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_tags_left_to_right() {
+        assert_eq!(unescape_tag(r"hi\sthere\:"), "hi there;");
+        // An escaped backslash followed by an `s` is not a space.
+        assert_eq!(unescape_tag(r"C:\\stuff\\new"), r"C:\stuff\new");
+        assert_eq!(unescape_tag(r"end\"), "end");
+    }
+
+    #[test]
+    fn kick_replies_show_emote_names() {
+        let data = serde_json::json!({
+            "id": "m1",
+            "content": "yes [emote:5:Wave]",
+            "sender": {"username": "Viewer", "slug": "viewer"},
+            "metadata": {
+                "original_sender": {"username": "Other"},
+                "original_message": {"content": "hello [emote:37226:KEKW]"},
+            },
+        });
+        let message = parse_kick_message(&data).unwrap();
+        assert_eq!(message.text, "yes Wave");
+        assert_eq!(message.reply_to_text.as_deref(), Some("hello KEKW"));
+    }
 }

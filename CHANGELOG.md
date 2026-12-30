@@ -4,6 +4,18 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+### Fixes
+
+- Android: "Try again" now clears the offline screen when the stream comes back.
+- Android: streams no longer start playing sound while the app is in the background, and playback recovers after an error or falling too far behind live.
+- Android: calls and other apps pause or duck the stream, and unplugging headphones pauses it. A play button resumes it at the live edge.
+- Android: a default quality that a channel does not offer now picks the nearest one instead of the highest, which used far more mobile data.
+- Android: signing out during a sign-in refresh no longer signs you back in.
+- Android: Kick bans and timeouts now hide that viewer's messages, Kick reply previews show emote names, and channel emotes win over global ones with the same name.
+- Android: all of your subscriber emotes load, not only the first page.
+- Desktop and Android: quiet Twitch chats no longer reconnect every few minutes, and a dropped chat reconnects quickly instead of waiting up to 32 seconds.
+- Desktop: chat connects on networks where IPv6 does not work, and every Kick stream in a multistream line-up gets its title and viewer count.
+
 ## [0.3.4-alpha.34] - 2026-12-28
 
 ### Additions
