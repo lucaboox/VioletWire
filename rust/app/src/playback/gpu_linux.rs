@@ -527,12 +527,6 @@ impl GpuPlayback {
         self.relayed.as_ref().is_some_and(relay::Relayed::ad_break)
     }
 
-    /// The playlist is known but no live content has arrived yet: usually a
-    /// pre-roll ad.
-    pub fn waiting_for_stream(&self) -> bool {
-        self.decoder.is_none() && self.relayed.as_ref().is_some_and(|relayed| !relayed.ready())
-    }
-
     pub fn ads_skipped(&self) -> u32 {
         self.relayed.as_ref().map_or(0, relay::Relayed::ads_skipped)
     }

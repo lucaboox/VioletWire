@@ -4,6 +4,13 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+### Fixes
+
+- Desktop: a stream no longer sits on "Loading stream…" when an old connection to Twitch has gone dead (after the network changes or the PC sleeps, for example). VioletWire notices within 3 seconds and opens a new one.
+- Desktop: hovering over other channels can no longer hold up the stream you click.
+- Windows: a stream that shows no picture within 10 seconds starts over with a fresh connection, instead of after 18, and one that fails to open is tried again first.
+- Desktop: an ad at the start of a stream now says "Ad break" instead of "Loading stream…", and playback recovers if it gets stuck after an ad.
+
 ## [0.3.4-alpha.34] - 2026-12-28
 
 ### Additions

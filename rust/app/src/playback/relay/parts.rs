@@ -263,7 +263,7 @@ fn download(
                         .get(index as usize)
                         .is_some_and(|segment| segment.ad)
                 {
-                    session.status.ad_break.store(true, Ordering::Release);
+                    session.status.set_ad_break(true);
                     return Download::Ad;
                 }
             }
@@ -555,10 +555,9 @@ pub(super) fn run(relay: &Relay, session: &Session) -> bool {
             session.pieces_ready.notify_all();
             return true;
         }
-        session.status.ad_break.store(
-            parsed.segments.last().is_some_and(|segment| segment.ad),
-            Ordering::Release,
-        );
+        session
+            .status
+            .set_ad_break(parsed.segments.last().is_some_and(|segment| segment.ad));
         let first = parsed.media_sequence.unwrap_or(0);
         let start =
             if last_source.is_none() && parsed.segments.last().is_some_and(|source| source.ad) {
@@ -600,7 +599,7 @@ pub(super) fn run(relay: &Relay, session: &Session) -> bool {
                 && std::env::var_os("VIOLETWIRE_PROGRESSIVE_SOURCE").is_some()
                 && session.status.ready.load(Ordering::Acquire)
             {
-                session.status.ad_break.store(true, Ordering::Release);
+                session.status.set_ad_break(true);
                 return reset(session, "Continuous source reset for an ad break.");
             }
             if source.ad {

@@ -50,6 +50,8 @@ pub struct Resolved {
 }
 struct Service {
     requests: mpsc::SyncSender<Request>,
+    /// Lookups for hovers wait here, so a slow one never delays a click.
+    hovers: mpsc::SyncSender<Request>,
     stop: Arc<AtomicBool>,
 }
 static SERVICE: OnceLock<Service> = OnceLock::new();
@@ -88,6 +90,26 @@ fn remember(login: &str, quality: &str, resolved: &Resolved) {
         .insert((login.to_owned(), quality.to_owned()), (Instant::now(), resolved.clone()));
 }
 
+/// The (login, quality) a hover is looking up right now.
+static HOVERING: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// How long a click waits for a hover that is already looking up the same
+/// channel, before asking Twitch itself.
+const HOVER_HEAD_START: Duration = Duration::from_millis(750);
+
+/// Waits for a hover's lookup of this channel to land in the cache.
+fn wait_for_hover(login: &str, quality: &str) {
+    let started = Instant::now();
+    while started.elapsed() < HOVER_HEAD_START
+        && HOVERING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(hovered, wanted)| hovered == login && wanted == quality)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The most recent hover pre-resolve's cancellation flag, so moving to another
 /// card or clicking a stream immediately cancels any stale hover lookup.
 static LAST_HOVER: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
@@ -119,7 +141,7 @@ pub fn preresolve(login: &str, quality: &str) {
     }
     // Nobody waits on this reply; the result goes to the cache.
     let (reply, _) = mpsc::sync_channel(1);
-    let _ = SERVICE.get().unwrap().requests.try_send(Request {
+    let _ = SERVICE.get().unwrap().hovers.try_send(Request {
         login,
         quality: quality.to_owned(),
         fresh: false,
@@ -137,18 +159,81 @@ impl Drop for Resolution {
         self.cancelled.store(true, Ordering::Release);
     }
 }
+
+/// Asks Twitch directly. `None`: it answered in a way only Streamlink might
+/// still make sense of.
+fn native_lookup(
+    agent: &mut ureq::Agent,
+    login: &str,
+    quality: &str,
+) -> Option<Result<Resolved>> {
+    let auth = crate::twitch::playback_session::token();
+    let mut answer = super::twitch::resolve_retrying(agent, login, auth.as_deref());
+    if let (Some(token), Err(error)) = (&auth, &answer)
+        && error.is::<super::twitch::Unauthorized>()
+    {
+        crate::twitch::playback_session::mark_expired(token);
+        answer = super::twitch::resolve_retrying(agent, login, None);
+    }
+    match answer {
+        Ok(super::twitch::Lookup::Live(variants)) => {
+            let variant = super::twitch::choose(&variants, quality)?;
+            Some(Ok(Resolved {
+                url: variant.url.clone(),
+                qualities: variants.iter().map(|variant| variant.name.clone()).collect(),
+                quality: if variant.name == quality {
+                    variant.name.clone()
+                } else {
+                    "best".to_owned()
+                },
+            }))
+        }
+        Ok(super::twitch::Lookup::Offline) => Some(Err(Offline.into())),
+        Err(_) => None,
+    }
+}
+
+/// Answers hovers into the cache, one at a time. Never starts Streamlink.
+fn serve_hovers(hovers: &mpsc::Receiver<Request>, mut agent: ureq::Agent, stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        let request = match hovers.recv_timeout(Duration::from_millis(100)) {
+            Ok(request) => request,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return,
+        };
+        if request.cancelled.load(Ordering::Acquire)
+            || cached(&request.login, &request.quality, false).is_some()
+            || std::env::var_os("VIOLETWIRE_STREAMLINK_ONLY").is_some()
+        {
+            continue;
+        }
+        let key = (request.login.clone(), request.quality.clone());
+        *HOVERING.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+        if let Some(Ok(resolved)) = native_lookup(&mut agent, &request.login, &request.quality) {
+            remember(&request.login, &request.quality, &resolved);
+        }
+        *HOVERING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 pub fn warm_up() {
     SERVICE.get_or_init(|| {
         let (send, receive) = mpsc::sync_channel::<Request>(16);
+        let (hovers, hovered) = mpsc::sync_channel::<Request>(16);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        // Clones share their pooled connections, so warming one warms both.
+        let mut native = super::twitch::agent();
+        let (hover_agent, hover_stop) = (native.clone(), stop.clone());
+        let _ = std::thread::Builder::new()
+            .name("vw-hover-resolver".into())
+            .spawn(move || serve_hovers(&hovered, hover_agent, &hover_stop));
         // Process discovery/imports happen off the UI thread, including at launch.
         let _ = std::thread::Builder::new()
             .name("vw-stream-resolver".into())
             .spawn(move || {
                 // Native first; the Streamlink worker starts only if Twitch's
                 // API ever stops answering the native lookup.
-                let native = super::twitch::agent();
                 let mut worker: Option<Worker> = None;
                 let mut warmed = false;
                 while !stopping.load(Ordering::Acquire) {
@@ -169,6 +254,9 @@ pub fn warm_up() {
                         continue;
                     }
                     // A hover may already have looked this one up.
+                    if !request.fresh {
+                        wait_for_hover(&request.login, &request.quality);
+                    }
                     if !request.fresh
                         && let Some(resolved) = cached(&request.login, &request.quality, false)
                     {
@@ -177,42 +265,13 @@ pub fn warm_up() {
                     }
                     let received = Instant::now();
                     let result = (|| {
-                        if std::env::var_os("VIOLETWIRE_STREAMLINK_ONLY").is_none() {
-                            let auth = crate::twitch::playback_session::token();
-                            let mut answer =
-                                super::twitch::resolve(&native, &request.login, auth.as_deref());
-                            if let (Some(token), Err(error)) = (&auth, &answer)
-                                && error.is::<super::twitch::Unauthorized>()
-                            {
-                                crate::twitch::playback_session::mark_expired(token);
-                                answer = super::twitch::resolve(&native, &request.login, None);
-                            }
-                            match answer {
-                                Ok(super::twitch::Lookup::Live(variants)) => {
-                                    if let Some(variant) =
-                                        super::twitch::choose(&variants, &request.quality)
-                                    {
-                                        return Ok(Resolved {
-                                            url: variant.url.clone(),
-                                            qualities: variants
-                                                .iter()
-                                                .map(|variant| variant.name.clone())
-                                                .collect(),
-                                            quality: if variant.name == request.quality {
-                                                variant.name.clone()
-                                            } else {
-                                                "best".to_owned()
-                                            },
-                                        });
-                                    }
-                                }
-                                Ok(super::twitch::Lookup::Offline) => {
-                                    return Err(Offline.into());
-                                }
-                                // Fall through to Streamlink.
-                                Err(_) => {}
-                            }
+                        if std::env::var_os("VIOLETWIRE_STREAMLINK_ONLY").is_none()
+                            && let Some(answer) =
+                                native_lookup(&mut native, &request.login, &request.quality)
+                        {
+                            return answer;
                         }
+                        // Fall through to Streamlink.
                         if request.cancelled.load(Ordering::Acquire)
                             || stopping.load(Ordering::Acquire)
                         {
@@ -252,6 +311,7 @@ pub fn warm_up() {
             });
         Service {
             requests: send,
+            hovers,
             stop,
         }
     });

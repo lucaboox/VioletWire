@@ -36,9 +36,13 @@ const FREEZE_AFTER: Duration = Duration::from_secs(4);
 /// a video stream that stalled while hidden recovers promptly.
 const RESTORE_FREEZE_AFTER: Duration = Duration::from_secs(1);
 const RECONNECT_AFTER: Duration = Duration::from_secs(6);
-/// A newly built engine (start, quality change, reconnect) gets this long to
-/// show its first frame before the watchdog steps in.
+/// How long a quality change may take to show its first frame.
 const FIRST_FRAME_GRACE: Duration = Duration::from_secs(12);
+/// How long a newly built engine may take to show its first frame before the
+/// stream is looked up again. The first one gets less time (it normally needs
+/// 2 to 4 s) and later ones more, so a slow connection still gets there.
+const FIRST_START_GRACE: Duration = Duration::from_secs(10);
+const RESTART_GRACE: Duration = Duration::from_secs(18);
 /// Reconnects in a row without a single frame before playback gives up.
 const MAX_RECONNECTS: u32 = 3;
 /// How far behind the newest media playback sits: where the relay starts it,
@@ -378,7 +382,7 @@ impl GpuPlayback {
 
     /// The playlist is known but no live content has arrived yet: usually a
     /// pre-roll ad.
-    pub fn waiting_for_stream(&self) -> bool {
+    fn waiting_for_stream(&self) -> bool {
         self.engine.is_none()
             && self
                 .relayed
@@ -616,9 +620,9 @@ impl GpuPlayback {
                 self.reconnect()?;
                 return Ok(None);
             }
-            // A decode error mid-stream (often an ad break's format change) is
-            // worth one reconnect before giving up.
-            if self.frames > 0 && self.watchdog != Watchdog::Reconnecting {
+            // A decode error mid-stream (often an ad break's format change),
+            // or a playlist that failed to open, is worth another try.
+            if self.may_reconnect_after_error() {
                 self.reconnect()?;
                 return Ok(None);
             }
@@ -733,7 +737,7 @@ impl GpuPlayback {
                 self.reconnect()?;
                 return Ok(());
             }
-            if self.frames > 0 && self.watchdog != Watchdog::Reconnecting {
+            if self.may_reconnect_after_error() {
                 self.reconnect()?;
                 return Ok(());
             }
@@ -1013,11 +1017,19 @@ impl GpuPlayback {
         if self.ad_break() {
             self.last_frame_at = now;
             self.watchdog = Watchdog::Watching;
+            // Nor does an ad before the first frame use up the start's time.
+            if self.engine_frames == 0 {
+                self.engine_started = Some(now);
+            }
             return Ok(());
         }
         let quiet = now.duration_since(self.last_frame_at);
         let allowed = if self.engine_frames == 0 {
-            FIRST_FRAME_GRACE
+            if self.reconnects_without_frames == 0 {
+                FIRST_START_GRACE
+            } else {
+                RESTART_GRACE
+            }
         } else if self.restored_at.is_some() {
             RESTORE_FREEZE_AFTER
         } else {
@@ -1035,6 +1047,15 @@ impl GpuPlayback {
                     // a fresh progressive input usually plays on.
                     if !self.may_restart_progressive(now) {
                         self.parts_disabled = true;
+                    }
+                    self.reconnect()?;
+                    return Ok(());
+                }
+                if self.engine_frames == 0 {
+                    // Nothing has played, so there is no live edge to return
+                    // to: start over with a fresh playlist.
+                    if self.reconnects_without_frames >= MAX_RECONNECTS {
+                        bail!("The stream stopped and could not be recovered.");
                     }
                     self.reconnect()?;
                     return Ok(());
@@ -1058,6 +1079,13 @@ impl GpuPlayback {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether an engine error is worth a reconnect: one before the first
+    /// frame ever, a few in a row after that.
+    fn may_reconnect_after_error(&self) -> bool {
+        let allowed = if self.frames == 0 { 1 } else { MAX_RECONNECTS };
+        self.watchdog != Watchdog::Reconnecting && self.reconnects_without_frames < allowed
     }
 
     /// Fetches a fresh playlist (signed URLs can expire) and rebuilds the
