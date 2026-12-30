@@ -4,6 +4,12 @@ All notable changes to VioletWire are documented in this file.
 
 ## [Unreleased]
 
+### Additions
+
+- Download past broadcasts from Twitch and Kick on Android and watch them offline. Open a channel, tap the past broadcasts button, and pick a quality. The new Downloads tab shows progress and lets you pause, resume, retry, or delete.
+- Watch past broadcasts on Android without downloading them, with a seek bar that remembers where you stopped.
+- Downloads continue in the background and wait for Wi-Fi unless you turn that off in the Downloads tab.
+
 ## [0.3.4-alpha.34] - 2026-12-28
 
 ### Additions

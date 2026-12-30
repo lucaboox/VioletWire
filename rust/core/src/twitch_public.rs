@@ -18,7 +18,7 @@ pub struct ChannelLiveMeta {
 const WEB_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
-fn gql_post(agent: &ureq::Agent, body: &Value) -> Result<Value> {
+pub(crate) fn gql_post(agent: &ureq::Agent, body: &Value) -> Result<Value> {
     let mut resp = agent
         .post("https://gql.twitch.tv/gql")
         .header("Client-ID", WEB_CLIENT_ID)
@@ -35,7 +35,7 @@ fn gql_post(agent: &ureq::Agent, body: &Value) -> Result<Value> {
         .context("Unexpected Twitch GraphQL reply.")
 }
 
-fn size_art(url: Option<&str>, w: u32, h: u32) -> Option<String> {
+pub(crate) fn size_art(url: Option<&str>, w: u32, h: u32) -> Option<String> {
     let u = url?;
     if !u.starts_with("https://") {
         return None;

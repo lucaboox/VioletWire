@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">VioletWire</string>
+    <string name="vod_downloads_channel">VOD downloads</string>
 </resources>

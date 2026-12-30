@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -91,6 +92,7 @@ fun PlayerScreen(
     onPrefsChanged: (AppPrefs) -> Unit,
     onEnterPip: () -> Unit,
     onRefreshSession: suspend () -> SavedSession? = { null },
+    onWatchVod: (VodPlayback) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -106,6 +108,7 @@ fun PlayerScreen(
     var error by remember(platform, channel) { mutableStateOf<String?>(null) }
     var relayStatus by remember(platform, channel) { mutableStateOf(RelayStatus()) }
     var qualitySheetOpen by remember { mutableStateOf(false) }
+    var vodSheetOpen by remember { mutableStateOf(false) }
     var quickSettingsOpen by remember { mutableStateOf(false) }
     var chatVisible by remember { mutableStateOf(true) }
     var overlayChat by remember { mutableStateOf(false) }
@@ -417,6 +420,9 @@ fun PlayerScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Try again")
                         }
+                        TextButton(onClick = { vodSheetOpen = true }) {
+                            Text("Past broadcasts", color = VwColors.VioletHover)
+                        }
                     }
                 }
             } else if (error != null && !loading) {
@@ -532,6 +538,20 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsInteractionTick++
+                            vodSheetOpen = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.VideoLibrary,
+                            contentDescription = "Past broadcasts",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -870,6 +890,17 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    if (vodSheetOpen && !inPipMode) {
+        VodSheet(
+            platform = platform,
+            channel = channel,
+            displayName = displayName,
+            defaultQuality = prefs.defaultQuality,
+            onWatch = onWatchVod,
+            onDismiss = { vodSheetOpen = false },
+        )
     }
 
     if (quickSettingsOpen) {

@@ -88,6 +88,33 @@ pub fn public(url: &str) -> Result<Arc<Value>> {
     cached(url, Duration::from_secs(lifetime), || get(url))
 }
 
+/// Asks for a recording's playlist the way Kick's own site does. `id` must be a video UUID.
+pub fn vod_playback(id: &str) -> Result<Value> {
+    let mut response = CLIENT
+        .post(format!("https://web.kick.com/api/v1/stream/{id}/playback"))
+        .header("Accept", "application/json")
+        .header("Referer", "https://kick.com/")
+        .send_json(json!({
+            "video_player": {"player": {}},
+            "video_session": {},
+            "user_session": {"non_personalised_ads": true},
+        }))
+        .context("Could not reach Kick.")?;
+    match response.status().as_u16() {
+        200 => (),
+        401 | 403 => bail!("Kick refused this video. It may be for subscribers only."),
+        404 | 410 => bail!("This video is no longer available."),
+        429 => bail!("Kick is rate limiting requests. Please wait a moment."),
+        status => bail!("Kick answered {status}."),
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_json()
+        .context("Kick returned an unexpected response.")
+}
+
 fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| {

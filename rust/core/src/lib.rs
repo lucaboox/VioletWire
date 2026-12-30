@@ -13,6 +13,7 @@ mod kick_public;
 pub mod relay;
 pub mod twitch_playback;
 pub mod twitch_public;
+pub mod vods;
 
 #[cfg(target_os = "android")]
 mod jni_bridge;

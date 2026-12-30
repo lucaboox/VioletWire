@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.violetwire.app.core.AndroidUpdater
 import com.violetwire.app.core.AppPrefs
 import com.violetwire.app.core.AppStore
@@ -43,6 +45,7 @@ import com.violetwire.app.core.LocalKick
 import com.violetwire.app.core.SavedSession
 import com.violetwire.app.core.UpdateState
 import com.violetwire.app.core.VioletWireCore
+import com.violetwire.app.core.VodDownloads
 import com.violetwire.app.ui.*
 import com.violetwire.app.ui.theme.VioletWireTheme
 import com.violetwire.app.ui.theme.VwColors
@@ -80,6 +83,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(kick) { kick.verify() }
             var tab by remember { mutableIntStateOf(0) }
             var activeStream by remember { mutableStateOf<ActiveStream?>(null) }
+            var activeVod by remember { mutableStateOf<VodPlayback?>(null) }
             var isFullscreen by remember { mutableStateOf(false) }
             val inPip by inPipState
             val refreshMutex = remember { Mutex() }
@@ -199,13 +203,16 @@ class MainActivity : ComponentActivity() {
             }
 
             SideEffect {
-                hasActiveStream = activeStream != null
+                hasActiveStream = activeStream != null || activeVod != null
                 autoPipEnabled = prefs.autoPip
                 updatePipParams(enabled = hasActiveStream && autoPipEnabled)
             }
 
             BackHandler(enabled = activeStream != null && !isFullscreen) {
                 activeStream = null
+            }
+            BackHandler(enabled = activeVod != null && !isFullscreen) {
+                activeVod = null
             }
 
             VioletWireTheme(oledMode = prefs.oledMode) {
@@ -222,7 +229,21 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalKick provides kick) {
                     Box(modifier = rootModifier) {
                         val stream = activeStream
-                        if (stream != null) {
+                        val vod = activeVod
+                        if (vod != null) {
+                            VodPlayerScreen(
+                                playback = vod,
+                                keepScreenOn = prefs.keepScreenOn,
+                                inPipMode = inPip,
+                                isFullscreen = isFullscreen,
+                                onFullscreenChanged = { isFullscreen = it },
+                                onEnterPip = { enterStreamPip() },
+                                onBack = {
+                                    isFullscreen = false
+                                    activeVod = null
+                                },
+                            )
+                        } else if (stream != null) {
                             PlayerScreen(
                                 platform = stream.platform,
                                 channel = stream.login,
@@ -239,6 +260,10 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onEnterPip = { enterStreamPip() },
                                 onRefreshSession = { refreshSessionNow() },
+                                onWatchVod = { next ->
+                                    activeStream = null
+                                    activeVod = next
+                                },
                                 onBack = {
                                     isFullscreen = false
                                     activeStream = null
@@ -273,6 +298,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenChannel = openChannel,
                                             onRefreshSession = { refreshSessionNow() },
                                         )
+                                        4 -> DownloadsScreen(onWatch = { activeVod = it })
                                         3 -> SettingsScreen(
                                             session = session,
                                             prefs = prefs,
@@ -321,6 +347,13 @@ class MainActivity : ComponentActivity() {
                                                 onClick = { tab = 2 },
                                                 icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                                                 label = { Text("Search") },
+                                                colors = railItemColors(),
+                                            )
+                                            NavigationRailItem(
+                                                selected = tab == 4,
+                                                onClick = { tab = 4 },
+                                                icon = { Icon(Icons.Default.Download, contentDescription = "Downloads") },
+                                                label = { Text("Downloads", maxLines = 1) },
                                                 colors = railItemColors(),
                                             )
                                             val hasUpdateBadge = updateState is UpdateState.Available ||
@@ -397,6 +430,13 @@ class MainActivity : ComponentActivity() {
                                                     label = { Text("Search") },
                                                     colors = navItemColors(),
                                                 )
+                                                NavigationBarItem(
+                                                    selected = tab == 4,
+                                                    onClick = { tab = 4 },
+                                                    icon = { Icon(Icons.Default.Download, contentDescription = "Downloads") },
+                                                    label = { Text("Downloads", maxLines = 1) },
+                                                    colors = navItemColors(),
+                                                )
                                                 val hasUpdateBadge = updateState is UpdateState.Available ||
                                                     updateState is UpdateState.ReadyToInstall ||
                                                     updateState is UpdateState.NeedsInstallPermission
@@ -454,6 +494,11 @@ class MainActivity : ComponentActivity() {
         runCatching {
             enterPictureInPictureMode(buildPipParams(autoEnter = autoPipEnabled))
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { VodDownloads.get(this@MainActivity).resumeUnfinished() }
     }
 
     override fun onUserLeaveHint() {

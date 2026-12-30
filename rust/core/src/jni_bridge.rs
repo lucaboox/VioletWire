@@ -5,7 +5,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jlong, jstring};
 use serde::Serialize;
 
-use crate::{auth, chat, emotes, helix, http_agent, kick, relay, twitch_playback, twitch_public};
+use crate::{auth, chat, emotes, helix, http_agent, kick, relay, twitch_playback, twitch_public, vods};
 
 fn get_str(env: &mut JNIEnv, s: JString) -> String {
     env.get_string(&s).map(|v| v.into()).unwrap_or_default()
@@ -316,6 +316,42 @@ pub extern "system" fn Java_com_violetwire_app_core_NativeCore_channelMeta(
         })
     } else {
         twitch_public::channel_meta(&http_agent(), &ch)
+    };
+    respond(&mut env, result)
+}
+
+// ----- Past Broadcasts (VODs) ----------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_channelVods(
+    mut env: JNIEnv,
+    _class: JClass,
+    platform: JString,
+    channel: JString,
+) -> jstring {
+    let plat = get_str(&mut env, platform);
+    let ch = get_str(&mut env, channel);
+    let result = if plat.eq_ignore_ascii_case("kick") {
+        vods::kick_vods(&ch)
+    } else {
+        vods::twitch_vods(&http_agent(), &ch)
+    };
+    respond(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_violetwire_app_core_NativeCore_resolveVod(
+    mut env: JNIEnv,
+    _class: JClass,
+    platform: JString,
+    id: JString,
+) -> jstring {
+    let plat = get_str(&mut env, platform);
+    let id = get_str(&mut env, id);
+    let result = if plat.eq_ignore_ascii_case("kick") {
+        vods::resolve_kick(&http_agent(), &id)
+    } else {
+        vods::resolve_twitch(&twitch_playback::agent(), &id)
     };
     respond(&mut env, result)
 }
